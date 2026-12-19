@@ -1,0 +1,7 @@
+# Datos privados del usuario (nunca versionar)
+planos/
+mis-datos-privados/
+
+# Dependencias y compilación
+node_modules/
+dist/
