@@ -1,0 +1,297 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  DireccionPared,
+  Habitacion,
+  ProyectoCasa,
+  VistaActiva,
+  normalizarProyectoCasa,
+} from './types/casa';
+import {
+  cargarProyectoLocal,
+  crearHabitacionNueva,
+  crearProyectoDesdeCero,
+  exportarProyectoJson,
+  guardarProyectoLocal,
+} from './utils/storage';
+import { EmptyState } from './components/EmptyState';
+import { TopBar } from './components/TopBar';
+import { BottomNav } from './components/BottomNav';
+import { Planta2DView } from './components/Planta2DView';
+import { AlzadoParedView } from './components/AlzadoParedView';
+import { RoomEditorPanel } from './components/RoomEditorPanel';
+import { SuperficiesView } from './components/SuperficiesView';
+import { Vista3DPlaceholder } from './components/Vista3DPlaceholder';
+
+export default function App() {
+  const [proyecto, setProyecto] = useState<ProyectoCasa | null>(() => cargarProyectoLocal());
+  const [plantaActivaId, setPlantaActivaId] = useState<string>('');
+  const [habitacionSeleccionadaId, setHabitacionSeleccionadaId] = useState<string | null>(null);
+  const [vistaActiva, setVistaActiva] = useState<VistaActiva>('planta2d');
+  const [paredActiva, setParedActiva] = useState<DireccionPared>('norte');
+  const [editorMovilAbierto, setEditorMovilAbierto] = useState(false);
+  const [errorImportacion, setErrorImportacion] = useState<string | null>(null);
+  const [avisoToast, setAvisoToast] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Persistir automáticamente en localStorage ante cualquier cambio
+  useEffect(() => {
+    if (proyecto) {
+      guardarProyectoLocal(proyecto);
+    }
+  }, [proyecto]);
+
+  // Asegurar planta activa y habitación seleccionada coherentes
+  const plantaActiva = useMemo(() => {
+    if (!proyecto || proyecto.plantas.length === 0) return null;
+    return proyecto.plantas.find((p) => p.id === plantaActivaId) ?? proyecto.plantas[0];
+  }, [proyecto, plantaActivaId]);
+
+  useEffect(() => {
+    if (plantaActiva && plantaActiva.id !== plantaActivaId) {
+      setPlantaActivaId(plantaActiva.id);
+    }
+  }, [plantaActiva, plantaActivaId]);
+
+  const habitacionSeleccionada = useMemo(() => {
+    if (!plantaActiva || plantaActiva.habitaciones.length === 0) return null;
+    return (
+      plantaActiva.habitaciones.find((h) => h.id === habitacionSeleccionadaId) ??
+      plantaActiva.habitaciones[0]
+    );
+  }, [plantaActiva, habitacionSeleccionadaId]);
+
+  useEffect(() => {
+    if (habitacionSeleccionada && habitacionSeleccionada.id !== habitacionSeleccionadaId) {
+      setHabitacionSeleccionadaId(habitacionSeleccionada.id);
+    } else if (!habitacionSeleccionada && habitacionSeleccionadaId !== null) {
+      setHabitacionSeleccionadaId(null);
+    }
+  }, [habitacionSeleccionada, habitacionSeleccionadaId]);
+
+  const mostrarToast = (msg: string) => {
+    setAvisoToast(msg);
+    window.setTimeout(() => {
+      setAvisoToast((actual) => (actual === msg ? null : actual));
+    }, 3000);
+  };
+
+  const abrirSelectorArchivo = () => {
+    setErrorImportacion(null);
+    fileInputRef.current?.click();
+  };
+
+  const handleArchivoSeleccionado = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    try {
+      const texto = await file.text();
+      const parsed = JSON.parse(texto);
+      const normalizado = normalizarProyectoCasa(parsed);
+      setProyecto(normalizado);
+      const primeraPlanta = normalizado.plantas[0];
+      setPlantaActivaId(primeraPlanta?.id ?? '');
+      setHabitacionSeleccionadaId(primeraPlanta?.habitaciones[0]?.id ?? null);
+      setErrorImportacion(null);
+      mostrarToast(`Proyecto "${normalizado.nombreProyecto}" importado correctamente.`);
+    } catch (err) {
+      const mensaje =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo leer el archivo JSON. Comprueba que tiene un formato válido.';
+      setErrorImportacion(mensaje);
+      mostrarToast(`Error al importar: ${mensaje}`);
+    }
+  };
+
+  const handleCrearDesdeCero = () => {
+    const nuevo = crearProyectoDesdeCero();
+    setProyecto(nuevo);
+    setPlantaActivaId(nuevo.plantas[0].id);
+    setHabitacionSeleccionadaId(nuevo.plantas[0].habitaciones[0]?.id ?? null);
+    setErrorImportacion(null);
+    mostrarToast('Proyecto inicial creado en este dispositivo.');
+  };
+
+  const handleExportar = () => {
+    if (!proyecto) return;
+    exportarProyectoJson(proyecto);
+    mostrarToast('Archivo casa.json exportado.');
+  };
+
+  const handleActualizarHabitacion = (habActualizada: Habitacion) => {
+    if (!proyecto || !plantaActiva) return;
+    setProyecto({
+      ...proyecto,
+      plantas: proyecto.plantas.map((p) =>
+        p.id === plantaActiva.id
+          ? {
+              ...p,
+              habitaciones: p.habitaciones.map((h) =>
+                h.id === habActualizada.id ? habActualizada : h,
+              ),
+            }
+          : p,
+      ),
+    });
+  };
+
+  const handleAnadirHabitacion = () => {
+    if (!proyecto || !plantaActiva) return;
+    const nueva = crearHabitacionNueva(plantaActiva);
+    setProyecto({
+      ...proyecto,
+      plantas: proyecto.plantas.map((p) =>
+        p.id === plantaActiva.id ? { ...p, habitaciones: [...p.habitaciones, nueva] } : p,
+      ),
+    });
+    setHabitacionSeleccionadaId(nueva.id);
+    mostrarToast(`"${nueva.nombre}" añadida a ${plantaActiva.nombre}.`);
+  };
+
+  const handleEliminarHabitacion = (id: string) => {
+    if (!proyecto || !plantaActiva) return;
+    const objetivo = plantaActiva.habitaciones.find((h) => h.id === id);
+    if (!objetivo) return;
+    if (!window.confirm(`¿Eliminar la habitación "${objetivo.nombre}"?`)) return;
+
+    const restantes = plantaActiva.habitaciones.filter((h) => h.id !== id);
+    setProyecto({
+      ...proyecto,
+      plantas: proyecto.plantas.map((p) =>
+        p.id === plantaActiva.id ? { ...p, habitaciones: restantes } : p,
+      ),
+    });
+    setHabitacionSeleccionadaId(restantes[0]?.id ?? null);
+  };
+
+  const handleIrAHabitacion = (plantaId: string, habId: string) => {
+    setPlantaActivaId(plantaId);
+    setHabitacionSeleccionadaId(habId);
+    setVistaActiva('planta2d');
+  };
+
+  const inputArchivoOculto = (
+    <input
+      ref={fileInputRef}
+      type="file"
+      accept=".json,application/json"
+      onChange={handleArchivoSeleccionado}
+      className="hidden"
+    />
+  );
+
+  if (!proyecto || !plantaActiva) {
+    return (
+      <>
+        {inputArchivoOculto}
+        <EmptyState
+          onSolicitarImportacion={abrirSelectorArchivo}
+          onCrearDesdeCero={handleCrearDesdeCero}
+          errorImportacion={errorImportacion}
+        />
+      </>
+    );
+  }
+
+  const mostrarPanelEditor = vistaActiva === 'planta2d' || vistaActiva === 'alzado';
+
+  return (
+    <div className="flex h-screen flex-col overflow-hidden bg-slate-50">
+      {inputArchivoOculto}
+
+      <TopBar
+        nombreProyecto={proyecto.nombreProyecto}
+        plantas={proyecto.plantas}
+        plantaActivaId={plantaActiva.id}
+        onCambiarPlanta={(id) => {
+          setPlantaActivaId(id);
+          const pl = proyecto.plantas.find((p) => p.id === id);
+          setHabitacionSeleccionadaId(pl?.habitaciones[0]?.id ?? null);
+        }}
+        vistaActiva={vistaActiva}
+        onCambiarVista={(v) => {
+          setVistaActiva(v);
+          setEditorMovilAbierto(false);
+        }}
+        onImportar={abrirSelectorArchivo}
+        onExportar={handleExportar}
+        onToggleEditorMovil={() => setEditorMovilAbierto((v) => !v)}
+        mostrarBotonEditor={mostrarPanelEditor}
+      />
+
+      {/* Aviso flotante (toast) */}
+      {avisoToast && (
+        <div className="pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-lg lg:bottom-5">
+          {avisoToast}
+        </div>
+      )}
+
+      {/* Área principal: panel izquierdo en desktop/iPad horizontal + lienzo a la derecha */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {/* Panel Editor en escritorio / iPad horizontal */}
+        {mostrarPanelEditor && (
+          <div className="hidden h-full w-[360px] shrink-0 lg:block xl:w-[390px]">
+            <RoomEditorPanel
+              planta={plantaActiva}
+              habitacion={habitacionSeleccionada}
+              onSeleccionarHabitacion={setHabitacionSeleccionadaId}
+              onActualizarHabitacion={handleActualizarHabitacion}
+              onAnadirHabitacion={handleAnadirHabitacion}
+              onEliminarHabitacion={handleEliminarHabitacion}
+            />
+          </div>
+        )}
+
+        {/* Drawer Editor en pantallas estrechas (móvil / iPad vertical) */}
+        {mostrarPanelEditor && editorMovilAbierto && (
+          <div className="fixed inset-0 z-40 flex lg:hidden">
+            <div
+              className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]"
+              onClick={() => setEditorMovilAbierto(false)}
+            />
+            <div className="relative z-10 h-full w-[90vw] max-w-[390px] bg-white shadow-2xl">
+              <RoomEditorPanel
+                planta={plantaActiva}
+                habitacion={habitacionSeleccionada}
+                onSeleccionarHabitacion={setHabitacionSeleccionadaId}
+                onActualizarHabitacion={handleActualizarHabitacion}
+                onAnadirHabitacion={handleAnadirHabitacion}
+                onEliminarHabitacion={handleEliminarHabitacion}
+                onCerrarMovil={() => setEditorMovilAbierto(false)}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Lienzo / vista activa */}
+        <main className="min-w-0 flex-1 overflow-hidden">
+          {vistaActiva === 'planta2d' && (
+            <Planta2DView
+              planta={plantaActiva}
+              habitacionSeleccionadaId={habitacionSeleccionada?.id ?? null}
+              onSeleccionarHabitacion={setHabitacionSeleccionadaId}
+            />
+          )}
+          {vistaActiva === 'alzado' && (
+            <AlzadoParedView
+              planta={plantaActiva}
+              habitacion={habitacionSeleccionada}
+              paredActiva={paredActiva}
+              onCambiarPared={setParedActiva}
+              onSeleccionarHabitacion={setHabitacionSeleccionadaId}
+            />
+          )}
+          {vistaActiva === 'superficies' && (
+            <SuperficiesView proyecto={proyecto} onIrAHabitacion={handleIrAHabitacion} />
+          )}
+          {vistaActiva === 'vista3d' && <Vista3DPlaceholder proyecto={proyecto} />}
+        </main>
+      </div>
+
+      <BottomNav vistaActiva={vistaActiva} onCambiarVista={setVistaActiva} />
+    </div>
+  );
+}
