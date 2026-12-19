@@ -1,20 +1,46 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Maximize2, Minus, Plus, Ruler } from 'lucide-react';
+import { AlertTriangle, Compass, Maximize2, Minus, Plus, Ruler } from 'lucide-react';
 import {
   DIRECCIONES_PARED,
+  DeslizamientoCorredera,
+  DireccionPared,
   ElementoArquitectonico,
+  ElementoSeleccionado,
   Habitacion,
+  LadoBisagra,
   Planta,
   Puerta,
+  SentidoApertura,
+  TipoAperturaVentana,
   Ventana,
+  resolverAperturaPuerta,
+  resolverAperturaVentana,
 } from '../types/casa';
-import { obtenerSegmentosPared } from '../utils/geometria';
+import {
+  EsquinaResize,
+  centroHuecoEnPlantaSvg,
+  longitudParedCm,
+  obtenerSegmentosPared,
+  pantallaASvgCm,
+  proyectarHuecoEnParedes,
+  redimensionarElementoEnPlanta2D,
+  redimensionarHuecoEnPlanta2D,
+  svgCmAPantallaContenedor,
+} from '../utils/geometria';
+import { etiquetaParedConPosicion, normalizarGrados } from '../utils/orientacion';
 import { formatearM2 } from '../utils/superficies';
 
 interface Planta2DViewProps {
   planta: Planta;
   habitacionSeleccionadaId: string | null;
   onSeleccionarHabitacion: (id: string) => void;
+  onActualizarHabitacion: (hab: Habitacion) => void;
+  orientacionNorteGrados: number;
+  onCambiarOrientacion: (grados: number) => void;
+  elementoSeleccionado: ElementoSeleccionado | null;
+  onSeleccionarElemento: (sel: ElementoSeleccionado | null) => void;
+  onInicioInteraccion?: () => void;
+  onFinInteraccion?: () => void;
 }
 
 interface ViewBoxState {
@@ -22,6 +48,46 @@ interface ViewBoxState {
   y: number;
   w: number;
   h: number;
+}
+
+interface DragHuecoState {
+  tipo: 'puerta' | 'ventana';
+  id: string;
+  pointerId: number;
+  paredActual: DireccionPared;
+  anchoCm: number;
+  altoCm: number;
+}
+
+interface ResizeHueco2DState {
+  tipo: 'puerta' | 'ventana';
+  id: string;
+  pared: DireccionPared;
+  extremo: 'izquierda' | 'derecha';
+  posInicial: number;
+  anchoInicial: number;
+  altoCm: number;
+  minW: number;
+  pointerId: number;
+}
+
+interface ResizeElem2DState {
+  id: string;
+  elInicial: ElementoArquitectonico;
+  esquina: EsquinaResize;
+  pointerId: number;
+}
+
+interface TooltipArrastre {
+  left: number;
+  top: number;
+  modo: 'mover' | 'redimensionar_hueco' | 'redimensionar_elem';
+  anchoCm?: number;
+  altoOFondoCm?: number;
+  izqCm?: number;
+  derCm?: number;
+  pared?: DireccionPared;
+  avisoAbierta?: DireccionPared;
 }
 
 function calcularBoundsPlanta(habitaciones: Habitacion[]) {
@@ -41,38 +107,37 @@ function calcularBoundsPlanta(habitaciones: Habitacion[]) {
   return { minX, minY, maxX, maxY };
 }
 
-function renderPuerta2D(hab: Habitacion, p: Puerta) {
+function obtenerGeometriaHueco2D(
+  hab: Habitacion,
+  pared: DireccionPared,
+  pos: number,
+  w: number,
+) {
   const { x, y, anchoCm: W, largoCm: H } = hab;
-  const pos = p.posicionCm;
-  const w = p.anchoCm;
-  const strokeMuro = '#ffffff';
-  const strokeArco = '#0f172a';
-
   let x1 = x;
   let y1 = y;
   let x2 = x;
   let y2 = y;
-  // Vector normal hacia el INTERIOR de la habitación
   let nx = 0;
   let ny = 0;
 
-  if (p.pared === 'norte') {
+  if (pared === 'norte') {
     x1 = x + pos;
     y1 = y;
     x2 = x + pos + w;
     y2 = y;
     ny = 1;
-  } else if (p.pared === 'sur') {
-    x1 = x + pos;
+  } else if (pared === 'sur') {
+    x1 = x + W - pos;
     y1 = y + H;
-    x2 = x + pos + w;
+    x2 = x + W - pos - w;
     y2 = y + H;
     ny = -1;
-  } else if (p.pared === 'oeste') {
+  } else if (pared === 'oeste') {
     x1 = x;
-    y1 = y + pos;
+    y1 = y + H - pos;
     x2 = x;
-    y2 = y + pos + w;
+    y2 = y + H - pos - w;
     nx = 1;
   } else {
     x1 = x + W;
@@ -82,120 +147,252 @@ function renderPuerta2D(hab: Habitacion, p: Puerta) {
     nx = -1;
   }
 
-  const dirSign = p.apertura === 'exterior' ? -1 : 1;
-  const dx = nx * dirSign * w;
-  const dy = ny * dirSign * w;
+  return { x1, y1, x2, y2, nx, ny };
+}
 
-  if (p.apertura === 'corredera') {
-    const mx = (x1 + x2) / 2;
-    const my = (y1 + y2) / 2;
-    const ox = nx * 4;
-    const oy = ny * 4;
-    return (
-      <g key={p.id}>
-        <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={strokeMuro} strokeWidth={10} />
-        <line
-          x1={x1 + ox}
-          y1={y1 + oy}
-          x2={mx + ox + (x2 - x1) * 0.08}
-          y2={my + oy + (y2 - y1) * 0.08}
-          stroke="#0284c7"
-          strokeWidth={3.5}
-        />
-        <line
-          x1={mx - ox - (x2 - x1) * 0.08}
-          y1={my - oy - (y2 - y1) * 0.08}
-          x2={x2 - ox}
-          y2={y2 - oy}
-          stroke="#0284c7"
-          strokeWidth={3.5}
-        />
-      </g>
-    );
-  }
-
-  // Puerta abatible (hoja desde x1,y1 + arco hasta x2,y2)
-  const leafX = x1 + dx;
-  const leafY = y1 + dy;
-  // Determinar sweep-flag según producto cruzado (leaf - hinge) x (end - hinge)
-  const cross = dx * (y2 - y1) - dy * (x2 - x1);
+function renderHojaConArco2D(
+  hx: number,
+  hy: number,
+  lx: number,
+  ly: number,
+  nx: number,
+  ny: number,
+  radio: number,
+  dirSign: number,
+  esVentana: boolean,
+  arrastrando: boolean,
+  destacada: boolean,
+  keySuffix: string,
+) {
+  const dx = nx * dirSign * radio;
+  const dy = ny * dirSign * radio;
+  const leafX = hx + dx;
+  const leafY = hy + dy;
+  const cross = dx * (ly - hy) - dy * (lx - hx);
   const sweep = cross > 0 ? 1 : 0;
 
+  const strokeHoja = esVentana
+    ? arrastrando
+      ? '#0369a1'
+      : '#0284c7'
+    : arrastrando
+      ? '#0284c7'
+      : destacada
+        ? '#0f172a'
+        : '#334155';
+  const strokeArco = esVentana
+    ? arrastrando
+      ? '#0284c7'
+      : '#38bdf8'
+    : arrastrando
+      ? '#0284c7'
+      : destacada
+        ? '#0f172a'
+        : '#475569';
+
   return (
-    <g key={p.id}>
-      <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={strokeMuro} strokeWidth={10} />
+    <g key={keySuffix} pointerEvents="none">
       <path
-        d={`M ${x1} ${y1} L ${leafX} ${leafY} A ${w} ${w} 0 0 ${sweep} ${x2} ${y2}`}
-        fill="rgba(56, 189, 248, 0.12)"
+        d={`M ${hx} ${hy} L ${leafX} ${leafY} A ${radio} ${radio} 0 0 ${sweep} ${lx} ${ly}`}
+        fill={
+          esVentana
+            ? arrastrando
+              ? 'rgba(14, 165, 233, 0.16)'
+              : 'rgba(56, 189, 248, 0.07)'
+            : arrastrando
+              ? 'rgba(2, 132, 199, 0.22)'
+              : 'rgba(56, 189, 248, 0.12)'
+        }
         stroke={strokeArco}
-        strokeWidth={2.5}
-        strokeDasharray="4 3"
+        strokeWidth={esVentana ? 1.5 : 2.2}
+        strokeDasharray={esVentana ? '3 3' : '4 3'}
       />
-      <line x1={x1} y1={y1} x2={leafX} y2={leafY} stroke={strokeArco} strokeWidth={3.5} />
+      <line
+        x1={hx}
+        y1={hy}
+        x2={leafX}
+        y2={leafY}
+        stroke={strokeHoja}
+        strokeWidth={esVentana ? 2.4 : 3.6}
+        strokeLinecap="round"
+      />
     </g>
   );
 }
 
-function renderVentana2D(hab: Habitacion, v: Ventana) {
-  const { x, y, anchoCm: W, largoCm: H } = hab;
-  const pos = v.posicionCm;
-  const w = v.anchoCm;
+function renderApertura2D(
+  hab: Habitacion,
+  pared: DireccionPared,
+  posicionCm: number,
+  anchoCm: number,
+  config: {
+    tipoApertura: TipoAperturaVentana;
+    sentidoApertura: SentidoApertura;
+    ladoBisagra: LadoBisagra;
+    deslizamientoCorredera: DeslizamientoCorredera;
+  },
+  esVentana: boolean,
+  destacada: boolean,
+  arrastrando: boolean,
+) {
+  const { x1, y1, x2, y2, nx, ny } = obtenerGeometriaHueco2D(hab, pared, posicionCm, anchoCm);
+  const w = anchoCm;
+  const dirSign = config.sentidoApertura === 'exterior' ? -1 : 1;
 
-  let x1 = x;
-  let y1 = y;
-  let x2 = x;
-  let y2 = y;
-  let nx = 0;
-  let ny = 0;
+  // Coordenadas interpoladas a lo largo del hueco (t=0 es izquierda interior, t=1 es derecha interior)
+  const pt = (t: number) => ({
+    x: x1 + (x2 - x1) * t,
+    y: y1 + (y2 - y1) * t,
+  });
 
-  if (v.pared === 'norte') {
-    x1 = x + pos;
-    y1 = y;
-    x2 = x + pos + w;
-    y2 = y;
-    ny = 1;
-  } else if (v.pared === 'sur') {
-    x1 = x + pos;
-    y1 = y + H;
-    x2 = x + pos + w;
-    y2 = y + H;
-    ny = -1;
-  } else if (v.pared === 'oeste') {
-    x1 = x;
-    y1 = y + pos;
-    x2 = x;
-    y2 = y + pos + w;
-    nx = 1;
-  } else {
-    x1 = x + W;
-    y1 = y + pos;
-    x2 = x + W;
-    y2 = y + pos + w;
-    nx = -1;
-  }
+  const frameColor = arrastrando ? '#0369a1' : '#0284c7';
 
   return (
-    <g key={v.id}>
+    <g pointerEvents="none">
+      {/* Ruptura del muro */}
       <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#ffffff" strokeWidth={11} />
-      <line
-        x1={x1 + nx * 3}
-        y1={y1 + ny * 3}
-        x2={x2 + nx * 3}
-        y2={y2 + ny * 3}
-        stroke="#0284c7"
-        strokeWidth={2.5}
-      />
-      <line
-        x1={x1 - nx * 3}
-        y1={y1 - ny * 3}
-        x2={x2 - nx * 3}
-        y2={y2 - ny * 3}
-        stroke="#0284c7"
-        strokeWidth={2.5}
-      />
-      <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#bae6fd" strokeWidth={3} />
+      {destacada && (
+        <line
+          x1={x1}
+          y1={y1}
+          x2={x2}
+          y2={y2}
+          stroke={arrastrando ? '#0284c7' : '#38bdf8'}
+          strokeWidth={arrastrando ? 15 : 11}
+          opacity={arrastrando ? 0.36 : 0.22}
+        />
+      )}
+
+      {/* Marco fino en muro para ventanas (permite distinguir ventanas de puertas en cualquier apertura) */}
+      {esVentana && config.tipoApertura !== 'fija' && config.tipoApertura !== 'corredera' && (
+        <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#bae6fd" strokeWidth={3.2} />
+      )}
+
+      {/* FIJA (ventanas): doble línea cerrada en el grosor del muro */}
+      {config.tipoApertura === 'fija' && (
+        <>
+          <line
+            x1={x1 + nx * 3}
+            y1={y1 + ny * 3}
+            x2={x2 + nx * 3}
+            y2={y2 + ny * 3}
+            stroke={frameColor}
+            strokeWidth={2.5}
+          />
+          <line
+            x1={x1 - nx * 3}
+            y1={y1 - ny * 3}
+            x2={x2 - nx * 3}
+            y2={y2 - ny * 3}
+            stroke={frameColor}
+            strokeWidth={2.5}
+          />
+          <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#bae6fd" strokeWidth={3} />
+        </>
+      )}
+
+      {/* CORREDERA: dos carriles paralelos ligeramente solapados sin arco de barrido */}
+      {config.tipoApertura === 'corredera' && (() => {
+        const ox = nx * 3.2;
+        const oy = ny * 3.2;
+        const colorMovil = arrastrando ? '#0369a1' : '#0284c7';
+        const colorFijo = esVentana ? '#7dd3fc' : '#64748b';
+        const aStart = pt(0);
+        const aEnd = pt(config.deslizamientoCorredera === 'derecha' ? 0.58 : 0.54);
+        const bStart = pt(config.deslizamientoCorredera === 'izquierda' ? 0.42 : 0.46);
+        const bEnd = pt(1);
+        const izqMovil = config.deslizamientoCorredera !== 'izquierda';
+        const derMovil = config.deslizamientoCorredera !== 'derecha';
+        return (
+          <>
+            <line
+              x1={aStart.x + ox}
+              y1={aStart.y + oy}
+              x2={aEnd.x + ox}
+              y2={aEnd.y + oy}
+              stroke={izqMovil ? colorMovil : colorFijo}
+              strokeWidth={esVentana ? 3 : 3.6}
+              strokeLinecap="round"
+            />
+            <line
+              x1={bStart.x - ox}
+              y1={bStart.y - oy}
+              x2={bEnd.x - ox}
+              y2={bEnd.y - oy}
+              stroke={derMovil ? colorMovil : colorFijo}
+              strokeWidth={esVentana ? 3 : 3.6}
+              strokeLinecap="round"
+            />
+          </>
+        );
+      })()}
+
+      {/* 1 HOJA: bisagra exactamente en izquierda (x1,y1) o derecha (x2,y2) + arco 90° */}
+      {config.tipoApertura === 'hoja' &&
+        renderHojaConArco2D(
+          config.ladoBisagra === 'derecha' ? x2 : x1,
+          config.ladoBisagra === 'derecha' ? y2 : y1,
+          config.ladoBisagra === 'derecha' ? x1 : x2,
+          config.ladoBisagra === 'derecha' ? y1 : y2,
+          nx,
+          ny,
+          w,
+          dirSign,
+          esVentana,
+          arrastrando,
+          destacada,
+          'hoja-1',
+        )}
+
+      {/* DOBLE HOJA: dos hojas simétricas de ancho/2 abriendo hacia sentidoApertura */}
+      {config.tipoApertura === 'doble_hoja' && (() => {
+        const mid = pt(0.5);
+        const hw = w / 2;
+        return (
+          <>
+            {renderHojaConArco2D(
+              x1,
+              y1,
+              mid.x,
+              mid.y,
+              nx,
+              ny,
+              hw,
+              dirSign,
+              esVentana,
+              arrastrando,
+              destacada,
+              'doble-izq',
+            )}
+            {renderHojaConArco2D(
+              x2,
+              y2,
+              mid.x,
+              mid.y,
+              nx,
+              ny,
+              hw,
+              dirSign,
+              esVentana,
+              arrastrando,
+              destacada,
+              'doble-der',
+            )}
+          </>
+        );
+      })()}
     </g>
   );
+}
+
+function renderPuertaVisual(hab: Habitacion, p: Puerta, destacada: boolean, arrastrando: boolean) {
+  const ap = resolverAperturaPuerta(p);
+  return renderApertura2D(hab, p.pared, p.posicionCm, p.anchoCm, ap, false, destacada, arrastrando);
+}
+
+function renderVentanaVisual(hab: Habitacion, v: Ventana, destacada: boolean, arrastrando: boolean) {
+  const ap = resolverAperturaVentana(v);
+  return renderApertura2D(hab, v.pared, v.posicionCm, v.anchoCm, ap, true, destacada, arrastrando);
 }
 
 function renderElemento2D(hab: Habitacion, el: ElementoArquitectonico) {
@@ -234,7 +431,7 @@ function renderElemento2D(hab: Habitacion, el: ElementoArquitectonico) {
       );
     }
     return (
-      <g key={el.id}>
+      <g key={el.id} pointerEvents="none">
         <rect
           x={gx}
           y={gy}
@@ -252,7 +449,7 @@ function renderElemento2D(hab: Habitacion, el: ElementoArquitectonico) {
 
   if (el.tipo === 'armario_empotrado') {
     return (
-      <g key={el.id}>
+      <g key={el.id} pointerEvents="none">
         <rect
           x={gx}
           y={gy}
@@ -279,6 +476,7 @@ function renderElemento2D(hab: Habitacion, el: ElementoArquitectonico) {
         fill="#334155"
         stroke="#0f172a"
         strokeWidth={2}
+        pointerEvents="none"
       />
     );
   }
@@ -295,12 +493,13 @@ function renderElemento2D(hab: Habitacion, el: ElementoArquitectonico) {
         stroke="#64748b"
         strokeWidth={2}
         strokeDasharray="6 4"
+        pointerEvents="none"
       />
     );
   }
 
   return (
-    <g key={el.id}>
+    <g key={el.id} pointerEvents="none">
       <rect
         x={gx}
         y={gy}
@@ -330,9 +529,26 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
   planta,
   habitacionSeleccionadaId,
   onSeleccionarHabitacion,
+  onActualizarHabitacion,
+  orientacionNorteGrados,
+  onCambiarOrientacion,
+  elementoSeleccionado,
+  onSeleccionarElemento,
+  onInicioInteraccion,
+  onFinInteraccion,
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [mostrarCotas, setMostrarCotas] = useState(true);
+  const [controlNorteAbierto, setControlNorteAbierto] = useState(false);
+  const [gradosInput, setGradosInput] = useState(String(orientacionNorteGrados));
+  const [arrastrandoHuecoId, setArrastrandoHuecoId] = useState<string | null>(null);
+  const [tooltipArrastre, setTooltipArrastre] = useState<TooltipArrastre | null>(null);
+  const [paneando, setPaneando] = useState(false);
+
+  useEffect(() => {
+    setGradosInput(String(orientacionNorteGrados));
+  }, [orientacionNorteGrados]);
 
   const bounds = useMemo(() => calcularBoundsPlanta(planta.habitaciones), [planta.habitaciones]);
 
@@ -354,14 +570,368 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     setViewBox(calcularViewBoxInicial());
   }, [planta.id, calcularViewBoxInicial]);
 
-  // Estado de gestos táctiles y ratón (paneo + pinch-to-zoom)
+  const habitacionSeleccionada = useMemo(
+    () => planta.habitaciones.find((h) => h.id === habitacionSeleccionadaId) ?? null,
+    [planta.habitaciones, habitacionSeleccionadaId],
+  );
+
+  // --- PRIORIDADES 0 y 1: Redimensionado y arrastre de elementos de la habitación seleccionada ---
+  const dragHuecoRef = useRef<DragHuecoState | null>(null);
+  const resizeHuecoRef = useRef<ResizeHueco2DState | null>(null);
+  const resizeElemRef = useRef<ResizeElem2DState | null>(null);
+
+  const actualizarTooltipDesdeSvg = useCallback(
+    (svgX: number, svgY: number, datosTip: Omit<TooltipArrastre, 'left' | 'top'>) => {
+      if (!svgRef.current || !containerRef.current) return;
+      const screen = svgCmAPantallaContenedor(svgRef.current, containerRef.current, svgX, svgY);
+      if (!screen) return;
+      const cw = containerRef.current.clientWidth;
+      const left = Math.max(115, Math.min(cw - 115, screen.left));
+      const top = Math.max(54, screen.top - 56);
+      setTooltipArrastre({ left, top, ...datosTip });
+    },
+    [],
+  );
+
+  const handleHuecoPointerDown = (
+    e: React.PointerEvent<SVGGElement>,
+    tipo: 'puerta' | 'ventana',
+    id: string,
+    pared: DireccionPared,
+    posicionCm: number,
+    anchoCm: number,
+    altoCm: number,
+  ) => {
+    if (!habitacionSeleccionada) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+
+    onSeleccionarElemento({ habitacionId: habitacionSeleccionada.id, tipo, id });
+    onInicioInteraccion?.();
+
+    dragHuecoRef.current = {
+      tipo,
+      id,
+      pointerId: e.pointerId,
+      paredActual: pared,
+      anchoCm,
+      altoCm,
+    };
+    setArrastrandoHuecoId(id);
+
+    const wallLen = longitudParedCm(habitacionSeleccionada, pared);
+    const der = Math.max(0, Math.round(wallLen - posicionCm - anchoCm));
+    const centro = centroHuecoEnPlantaSvg(habitacionSeleccionada, pared, posicionCm, anchoCm);
+    actualizarTooltipDesdeSvg(centro.x, centro.y, {
+      modo: 'mover',
+      izqCm: Math.round(posicionCm),
+      derCm: der,
+      pared,
+    });
+  };
+
+  const handleHuecoPointerMove = (e: React.PointerEvent<SVGGElement>) => {
+    const drag = dragHuecoRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || !habitacionSeleccionada || !svgRef.current) {
+      return;
+    }
+    e.stopPropagation();
+
+    const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
+    if (!pt) return;
+
+    const proy = proyectarHuecoEnParedes(
+      habitacionSeleccionada,
+      pt.x,
+      pt.y,
+      drag.anchoCm,
+      drag.paredActual,
+    );
+
+    if (proy.bloqueadaPorAbierta) {
+      const actual =
+        drag.tipo === 'puerta'
+          ? habitacionSeleccionada.puertas.find((p) => p.id === drag.id)
+          : habitacionSeleccionada.ventanas.find((v) => v.id === drag.id);
+      if (actual) {
+        const wallLen = longitudParedCm(habitacionSeleccionada, actual.pared);
+        const der = Math.max(0, Math.round(wallLen - actual.posicionCm - actual.anchoCm));
+        const centro = centroHuecoEnPlantaSvg(
+          habitacionSeleccionada,
+          actual.pared,
+          actual.posicionCm,
+          actual.anchoCm,
+        );
+        actualizarTooltipDesdeSvg(centro.x, centro.y, {
+          modo: 'mover',
+          izqCm: Math.round(actual.posicionCm),
+          derCm: der,
+          pared: actual.pared,
+          avisoAbierta: proy.paredIntentada,
+        });
+      }
+      return;
+    }
+
+    drag.paredActual = proy.pared;
+
+    if (drag.tipo === 'puerta') {
+      const actual = habitacionSeleccionada.puertas.find((p) => p.id === drag.id);
+      if (actual && (actual.pared !== proy.pared || actual.posicionCm !== proy.posicionCm)) {
+        onActualizarHabitacion({
+          ...habitacionSeleccionada,
+          puertas: habitacionSeleccionada.puertas.map((p) =>
+            p.id === drag.id ? { ...p, pared: proy.pared, posicionCm: proy.posicionCm } : p,
+          ),
+        });
+      }
+    } else {
+      const actual = habitacionSeleccionada.ventanas.find((v) => v.id === drag.id);
+      if (actual && (actual.pared !== proy.pared || actual.posicionCm !== proy.posicionCm)) {
+        onActualizarHabitacion({
+          ...habitacionSeleccionada,
+          ventanas: habitacionSeleccionada.ventanas.map((v) =>
+            v.id === drag.id ? { ...v, pared: proy.pared, posicionCm: proy.posicionCm } : v,
+          ),
+        });
+      }
+    }
+
+    actualizarTooltipDesdeSvg(proy.centroSvg.x, proy.centroSvg.y, {
+      modo: 'mover',
+      izqCm: proy.posicionCm,
+      derCm: proy.distanciaDerechaCm,
+      pared: proy.pared,
+    });
+  };
+
+  const handleHuecoPointerUp = (e: React.PointerEvent<SVGGElement>) => {
+    const drag = dragHuecoRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragHuecoRef.current = null;
+    setArrastrandoHuecoId(null);
+    setTooltipArrastre(null);
+    onFinInteraccion?.();
+  };
+
+  // --- PRIORIDAD 0A: Tiradores de extremos de puerta/ventana seleccionada en Planta 2D ---
+  const handleResizeHuecoDown = (
+    e: React.PointerEvent<SVGGElement>,
+    tipo: 'puerta' | 'ventana',
+    id: string,
+    pared: DireccionPared,
+    extremo: 'izquierda' | 'derecha',
+    posInicial: number,
+    anchoInicial: number,
+    altoCm: number,
+  ) => {
+    if (!habitacionSeleccionada) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    onInicioInteraccion?.();
+
+    resizeHuecoRef.current = {
+      tipo,
+      id,
+      pared,
+      extremo,
+      posInicial,
+      anchoInicial,
+      altoCm,
+      minW: tipo === 'puerta' ? 40 : 30,
+      pointerId: e.pointerId,
+    };
+    setArrastrandoHuecoId(id);
+
+    const wallLen = longitudParedCm(habitacionSeleccionada, pared);
+    const centro = centroHuecoEnPlantaSvg(habitacionSeleccionada, pared, posInicial, anchoInicial);
+    actualizarTooltipDesdeSvg(centro.x, centro.y, {
+      modo: 'redimensionar_hueco',
+      anchoCm: Math.round(anchoInicial),
+      altoOFondoCm: Math.round(altoCm),
+      izqCm: Math.round(posInicial),
+      derCm: Math.max(0, Math.round(wallLen - posInicial - anchoInicial)),
+      pared,
+    });
+  };
+
+  const handleResizeHuecoMove = (e: React.PointerEvent<SVGGElement>) => {
+    const rs = resizeHuecoRef.current;
+    if (!rs || rs.pointerId !== e.pointerId || !habitacionSeleccionada || !svgRef.current) return;
+    e.stopPropagation();
+    const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
+    if (!pt) return;
+
+    const res = redimensionarHuecoEnPlanta2D(
+      habitacionSeleccionada,
+      rs.pared,
+      rs.posInicial,
+      rs.anchoInicial,
+      rs.extremo,
+      pt.x,
+      pt.y,
+      rs.minW,
+    );
+
+    if (rs.tipo === 'puerta') {
+      onActualizarHabitacion({
+        ...habitacionSeleccionada,
+        puertas: habitacionSeleccionada.puertas.map((p) =>
+          p.id === rs.id ? { ...p, posicionCm: res.posicionCm, anchoCm: res.anchoCm } : p,
+        ),
+      });
+    } else {
+      onActualizarHabitacion({
+        ...habitacionSeleccionada,
+        ventanas: habitacionSeleccionada.ventanas.map((v) =>
+          v.id === rs.id ? { ...v, posicionCm: res.posicionCm, anchoCm: res.anchoCm } : v,
+        ),
+      });
+    }
+
+    const centro = centroHuecoEnPlantaSvg(
+      habitacionSeleccionada,
+      rs.pared,
+      res.posicionCm,
+      res.anchoCm,
+    );
+    actualizarTooltipDesdeSvg(centro.x, centro.y, {
+      modo: 'redimensionar_hueco',
+      anchoCm: res.anchoCm,
+      altoOFondoCm: Math.round(rs.altoCm),
+      izqCm: res.posicionCm,
+      derCm: res.distanciaDerechaCm,
+      pared: rs.pared,
+    });
+  };
+
+  const handleResizeHuecoUp = (e: React.PointerEvent<SVGGElement>) => {
+    const rs = resizeHuecoRef.current;
+    if (!rs || rs.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    resizeHuecoRef.current = null;
+    setArrastrandoHuecoId(null);
+    setTooltipArrastre(null);
+    onFinInteraccion?.();
+  };
+
+  // --- PRIORIDAD 0B: Tiradores de 4 esquinas de elemento arquitectónico en Planta 2D ---
+  const handleResizeElemDown = (
+    e: React.PointerEvent<SVGGElement>,
+    el: ElementoArquitectonico,
+    esquina: EsquinaResize,
+  ) => {
+    if (!habitacionSeleccionada) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    onInicioInteraccion?.();
+
+    resizeElemRef.current = {
+      id: el.id,
+      elInicial: el,
+      esquina,
+      pointerId: e.pointerId,
+    };
+    setArrastrandoHuecoId(el.id);
+
+    const isV = el.anclaje === 'pared' && (el.pared === 'este' || el.pared === 'oeste');
+    const w = isV ? el.fondoCm : el.anchoCm;
+    actualizarTooltipDesdeSvg(habitacionSeleccionada.x + el.x + w / 2, habitacionSeleccionada.y + el.y, {
+      modo: 'redimensionar_elem',
+      anchoCm: Math.round(el.anchoCm),
+      altoOFondoCm: Math.round(el.fondoCm),
+    });
+  };
+
+  const handleResizeElemMove = (e: React.PointerEvent<SVGGElement>) => {
+    const rs = resizeElemRef.current;
+    if (!rs || rs.pointerId !== e.pointerId || !habitacionSeleccionada || !svgRef.current) return;
+    e.stopPropagation();
+    const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
+    if (!pt) return;
+
+    const res = redimensionarElementoEnPlanta2D(
+      habitacionSeleccionada,
+      rs.elInicial,
+      rs.esquina,
+      pt.x,
+      pt.y,
+      10,
+    );
+
+    onActualizarHabitacion({
+      ...habitacionSeleccionada,
+      elementosArquitectonicos: habitacionSeleccionada.elementosArquitectonicos.map((el) =>
+        el.id === rs.id ? { ...el, ...res } : el,
+      ),
+    });
+
+    const isV =
+      rs.elInicial.anclaje === 'pared' &&
+      (rs.elInicial.pared === 'este' || rs.elInicial.pared === 'oeste');
+    const w = isV ? res.fondoCm : res.anchoCm;
+    actualizarTooltipDesdeSvg(
+      habitacionSeleccionada.x + res.x + w / 2,
+      habitacionSeleccionada.y + res.y,
+      {
+        modo: 'redimensionar_elem',
+        anchoCm: res.anchoCm,
+        altoOFondoCm: res.fondoCm,
+      },
+    );
+  };
+
+  const handleResizeElemUp = (e: React.PointerEvent<SVGGElement>) => {
+    const rs = resizeElemRef.current;
+    if (!rs || rs.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    resizeElemRef.current = null;
+    setArrastrandoHuecoId(null);
+    setTooltipArrastre(null);
+    onFinInteraccion?.();
+  };
+
+  // --- PRIORIDADES 2 y 3: Selección de habitación (< 6 px) y Paneo / Zoom (>= 6 px o 2 dedos) ---
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const gestureRef = useRef<{
     startViewBox: ViewBoxState;
     startCenter: { x: number; y: number };
     startDist: number;
     moved: boolean;
+    pressedHabId: string | null;
+    hadMultiTouch: boolean;
   } | null>(null);
+
+  const detectarHabitacionEnPunto = useCallback(
+    (clientX: number, clientY: number): string | null => {
+      if (!svgRef.current) return null;
+      const pt = pantallaASvgCm(svgRef.current, clientX, clientY);
+      if (!pt) return null;
+      for (let i = planta.habitaciones.length - 1; i >= 0; i--) {
+        const h = planta.habitaciones[i];
+        if (
+          pt.x >= h.x &&
+          pt.x <= h.x + h.anchoCm &&
+          pt.y >= h.y &&
+          pt.y <= h.y + h.largoCm
+        ) {
+          return h.id;
+        }
+      }
+      return null;
+    },
+    [planta.habitaciones],
+  );
 
   const zoomFactor = useCallback((factor: number, clientX?: number, clientY?: number) => {
     const svg = svgRef.current;
@@ -392,14 +962,16 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     zoomFactor(factor, e.clientX, e.clientY);
   };
 
-  const iniciarGesto = () => {
+  const iniciarGesto = (pressedHabId: string | null, hadMultiTouch = false) => {
     const pts = Array.from(pointersRef.current.values());
     if (pts.length === 1) {
       gestureRef.current = {
         startViewBox: viewBox,
         startCenter: pts[0],
         startDist: 0,
-        moved: false,
+        moved: hadMultiTouch,
+        pressedHabId: hadMultiTouch ? null : pressedHabId,
+        hadMultiTouch,
       };
     } else if (pts.length >= 2) {
       const center = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
@@ -409,20 +981,28 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
         startCenter: center,
         startDist: Math.max(10, dist),
         moved: true,
+        pressedHabId: null,
+        hadMultiTouch: true,
       };
     }
   };
 
-  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+  const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (dragHuecoRef.current || resizeHuecoRef.current || resizeElemRef.current) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    iniciarGesto();
+    const pressedHabId =
+      pointersRef.current.size === 1 ? detectarHabitacionEnPunto(e.clientX, e.clientY) : null;
+    iniciarGesto(pressedHabId, pointersRef.current.size >= 2);
   };
 
-  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+  const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (dragHuecoRef.current || resizeHuecoRef.current || resizeElemRef.current) return;
     if (!pointersRef.current.has(e.pointerId) || !gestureRef.current || !svgRef.current) return;
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    const rect = svgRef.current.getBoundingClientRect();
+
+    const svg = svgRef.current;
+    const rect = svg.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
     const pts = Array.from(pointersRef.current.values());
@@ -431,18 +1011,23 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     if (pts.length === 1) {
       const dxPx = pts[0].x - g.startCenter.x;
       const dyPx = pts[0].y - g.startCenter.y;
-      if (Math.hypot(dxPx, dyPx) > 6) {
-        g.moved = true;
+      // Prioridad 3: solo panear si el puntero se desplaza >= 6 px
+      if (!g.moved && Math.hypot(dxPx, dyPx) < 6) {
+        return;
       }
-      const scaleX = g.startViewBox.w / rect.width;
-      const scaleY = g.startViewBox.h / rect.height;
-      const scale = Math.max(scaleX, scaleY);
+      if (!g.moved) {
+        g.moved = true;
+        setPaneando(true);
+      }
+      const ctm = svg.getScreenCTM();
+      const scale = ctm && ctm.a > 0 ? 1 / ctm.a : Math.max(g.startViewBox.w / rect.width, g.startViewBox.h / rect.height);
       setViewBox({
         ...g.startViewBox,
         x: g.startViewBox.x - dxPx * scale,
         y: g.startViewBox.y - dyPx * scale,
       });
     } else if (pts.length >= 2 && g.startDist > 0) {
+      setPaneando(true);
       const curCenter = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
       const curDist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
       const ratio = g.startDist / curDist;
@@ -464,22 +1049,38 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     }
   };
 
-  const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+  const handleSvgPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (dragHuecoRef.current || resizeHuecoRef.current || resizeElemRef.current) return;
+    const g = gestureRef.current;
     pointersRef.current.delete(e.pointerId);
+
     if (pointersRef.current.size > 0) {
-      iniciarGesto();
-    } else {
-      // Dejar un breve instante para que onClick en habitaciones consulte si hubo arrastre
-      window.setTimeout(() => {
-        gestureRef.current = null;
-      }, 0);
+      iniciarGesto(null, true);
+      return;
     }
+
+    // Prioridad 2: si se movió menos de 6 px al soltar, seleccionar la habitación clicada (o limpiar elemento si es la misma)
+    if (g && !g.moved && !g.hadMultiTouch) {
+      if (g.pressedHabId) {
+        if (g.pressedHabId === habitacionSeleccionadaId) {
+          onSeleccionarElemento(null);
+        } else {
+          onSeleccionarHabitacion(g.pressedHabId);
+        }
+      } else {
+        onSeleccionarElemento(null);
+      }
+    }
+
+    gestureRef.current = null;
+    setPaneando(false);
   };
 
-  const habitacionSeleccionada = planta.habitaciones.find((h) => h.id === habitacionSeleccionadaId);
+  const handleVisualR = Math.max(4.5, Math.min(10, viewBox.w * 0.0085));
+  const handleHitR = Math.max(16, viewBox.w * 0.028);
 
   return (
-    <div className="relative flex h-full w-full flex-col bg-slate-100">
+    <div ref={containerRef} className="relative flex h-full w-full flex-col bg-slate-100">
       {/* Controles flotantes táctiles */}
       <div className="pointer-events-none absolute right-3 top-3 z-10 flex flex-col gap-2">
         <div className="pointer-events-auto flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white/95 shadow-md backdrop-blur">
@@ -528,7 +1129,190 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
         <span>·</span>
         <span>{planta.habitaciones.length} estancias</span>
         <span>·</span>
-        <span>Toca una habitación para editar · Arrastra o pellizca para zoom</span>
+        <span>Toca una habitación · Arrastra sus puertas/ventanas o mueve el plano</span>
+      </div>
+
+      {/* Etiqueta flotante de cotas en vivo al arrastrar (desplazada hacia arriba para iPad) */}
+      {tooltipArrastre && (
+        <div
+          className="pointer-events-none absolute z-30 -translate-x-1/2 -translate-y-full"
+          style={{ left: tooltipArrastre.left, top: tooltipArrastre.top }}
+        >
+          <div className="flex flex-col items-center gap-1">
+            {tooltipArrastre.avisoAbierta && (
+              <div className="flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-800 shadow-md">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {etiquetaParedConPosicion(tooltipArrastre.avisoAbierta, orientacionNorteGrados)} es
+                  abierta (sin tabique)
+                </span>
+              </div>
+            )}
+            <div className="whitespace-nowrap rounded-xl bg-slate-900/95 px-3 py-1.5 text-xs font-bold text-white shadow-lg ring-1 ring-white/15">
+              {tooltipArrastre.modo === 'redimensionar_elem' ? (
+                <span className="text-sky-300">
+                  {tooltipArrastre.anchoCm} × {tooltipArrastre.altoOFondoCm} cm
+                </span>
+              ) : tooltipArrastre.modo === 'redimensionar_hueco' ? (
+                <>
+                  <span className="text-sky-300">
+                    {tooltipArrastre.anchoCm} × {tooltipArrastre.altoOFondoCm} cm
+                  </span>
+                  <span className="mx-1.5 text-slate-500">|</span>
+                  <span className="font-medium text-emerald-300">Izq: {tooltipArrastre.izqCm}</span>
+                  <span className="mx-1 text-slate-500">·</span>
+                  <span className="font-medium text-amber-300">Der: {tooltipArrastre.derCm}</span>
+                </>
+              ) : (
+                <>
+                  <span>
+                    Izq: <span className="text-emerald-300">{tooltipArrastre.izqCm} cm</span>
+                  </span>
+                  <span className="mx-1.5 text-slate-500">|</span>
+                  <span>
+                    Der: <span className="text-amber-300">{tooltipArrastre.derCm} cm</span>
+                  </span>
+                  {tooltipArrastre.pared && (
+                    <span className="ml-2 text-[11px] font-medium text-sky-300">
+                      {etiquetaParedConPosicion(tooltipArrastre.pared, orientacionNorteGrados)}
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Brújula visible con la "N" giratoria + control compacto de orientación */}
+      <div className="pointer-events-none absolute bottom-3 left-3 z-10 flex flex-col items-start gap-2">
+        {controlNorteAbierto && (
+          <div className="pointer-events-auto w-[272px] rounded-2xl border border-slate-200 bg-white/95 p-3 shadow-lg backdrop-blur">
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                <Compass className="h-4 w-4 text-sky-600" />
+                Orientación del Norte
+              </span>
+              <span className="font-mono text-xs font-bold text-sky-700">
+                {orientacionNorteGrados}°
+              </span>
+            </div>
+
+            <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+              {[
+                { label: 'Arriba 0°', deg: 0 },
+                { label: 'Derecha 90°', deg: 90 },
+                { label: 'Abajo 180°', deg: 180 },
+                { label: 'Izquierda 270°', deg: 270 },
+              ].map((btn) => {
+                const active = orientacionNorteGrados === btn.deg;
+                return (
+                  <button
+                    key={btn.deg}
+                    type="button"
+                    onClick={() => onCambiarOrientacion(btn.deg)}
+                    className={`min-h-[38px] rounded-xl px-2.5 py-1.5 text-xs font-semibold transition ${
+                      active
+                        ? 'bg-sky-600 text-white shadow-xs'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {btn.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-3 flex items-center gap-2">
+              <input
+                type="range"
+                min={0}
+                max={359}
+                step={1}
+                value={orientacionNorteGrados}
+                onChange={(e) => onCambiarOrientacion(normalizarGrados(Number(e.target.value)))}
+                aria-label="Ángulo del Norte en grados"
+                className="h-2 flex-1 cursor-pointer accent-sky-600"
+              />
+              <div className="relative w-18 shrink-0">
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={gradosInput}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setGradosInput(raw);
+                    const n = Number(raw.replace(',', '.').trim());
+                    if (raw.trim() !== '' && Number.isFinite(n)) {
+                      onCambiarOrientacion(normalizarGrados(n));
+                    }
+                  }}
+                  onBlur={() => setGradosInput(String(orientacionNorteGrados))}
+                  aria-label="Grados del Norte"
+                  className="min-h-[36px] w-full rounded-lg border border-slate-300 bg-white px-2 pr-5 text-right font-mono text-xs font-bold text-slate-900 focus:border-sky-500 focus:outline-none"
+                />
+                <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-xs text-slate-400">
+                  °
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setControlNorteAbierto((v) => !v)}
+          title="Ajustar orientación del Norte"
+          className={`pointer-events-auto flex items-center gap-2.5 rounded-2xl border px-3 py-2 shadow-md backdrop-blur transition ${
+            controlNorteAbierto
+              ? 'border-sky-400 bg-sky-50/95 text-sky-900'
+              : 'border-slate-200 bg-white/95 text-slate-800 hover:bg-slate-50'
+          }`}
+        >
+          <svg
+            viewBox="0 0 64 64"
+            className="h-11 w-11 shrink-0"
+            aria-label={`Brújula apuntando al Norte a ${orientacionNorteGrados} grados`}
+          >
+            <circle cx="32" cy="32" r="29" fill="#f8fafc" stroke="#cbd5e1" strokeWidth="2.5" />
+            <circle
+              cx="32"
+              cy="32"
+              r="23"
+              fill="none"
+              stroke="#e2e8f0"
+              strokeWidth="1"
+              strokeDasharray="2 3"
+            />
+            <g transform={`rotate(${orientacionNorteGrados} 32 32)`}>
+              <polygon points="32,12 26.5,32 37.5,32" fill="#dc2626" />
+              <polygon points="32,52 26.5,32 37.5,32" fill="#94a3b8" />
+              <circle cx="32" cy="32" r="3" fill="#0f172a" />
+              <g transform={`translate(32, 8.5) rotate(${-orientacionNorteGrados})`}>
+                <circle cx="0" cy="0" r="7.5" fill="#dc2626" />
+                <text
+                  x="0"
+                  y="0.5"
+                  textAnchor="middle"
+                  dominantBaseline="middle"
+                  fontSize="9.5"
+                  fontWeight="800"
+                  fill="#ffffff"
+                >
+                  N
+                </text>
+              </g>
+            </g>
+          </svg>
+          <div className="text-left leading-tight">
+            <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+              Norte
+            </div>
+            <div className="font-mono text-sm font-extrabold text-slate-900">
+              {orientacionNorteGrados}°
+            </div>
+          </div>
+        </button>
       </div>
 
       {planta.habitaciones.length === 0 ? (
@@ -543,14 +1327,20 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       ) : (
         <svg
           ref={svgRef}
-          className="h-full w-full flex-1 select-none cursor-grab active:cursor-grabbing"
+          className={`h-full w-full flex-1 select-none ${
+            arrastrandoHuecoId
+              ? 'cursor-grabbing'
+              : paneando
+                ? 'cursor-grabbing'
+                : 'cursor-grab'
+          }`}
           style={{ touchAction: 'none' }}
           viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.w} ${viewBox.h}`}
           onWheel={handleWheel}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
+          onPointerDown={handleSvgPointerDown}
+          onPointerMove={handleSvgPointerMove}
+          onPointerUp={handleSvgPointerUp}
+          onPointerCancel={handleSvgPointerUp}
         >
           <defs>
             <pattern id="grid50" width="50" height="50" patternUnits="userSpaceOnUse">
@@ -560,12 +1350,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
               <rect width="250" height="250" fill="url(#grid50)" />
               <path d="M 250 0 L 0 0 0 250" fill="none" stroke="#cbd5e1" strokeWidth="1.8" />
             </pattern>
-            <pattern
-              id="exteriorTile"
-              width="36"
-              height="36"
-              patternUnits="userSpaceOnUse"
-            >
+            <pattern id="exteriorTile" width="36" height="36" patternUnits="userSpaceOnUse">
               <path
                 d="M 36 0 L 0 0 0 36"
                 fill="none"
@@ -575,10 +1360,17 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
             </pattern>
           </defs>
 
-          {/* Cuadrícula infinita amplia */}
-          <rect x={-3000} y={-3000} width={8000} height={8000} fill="url(#grid250)" />
+          {/* Cuadrícula de fondo (no bloquea clics) */}
+          <rect
+            x={-3000}
+            y={-3000}
+            width={8000}
+            height={8000}
+            fill="url(#grid250)"
+            pointerEvents="none"
+          />
 
-          {/* 1. Rellenos de habitaciones, zonasTecho y elementos arquitectónicos */}
+          {/* 1. Habitaciones: toda el área interior clicable; textos/zonasTecho/elementos con pointerEvents="none" */}
           {planta.habitaciones.map((hab) => {
             const seleccionada = hab.id === habitacionSeleccionadaId;
             const areaM2 = (hab.anchoCm * hab.largoCm) / 10000;
@@ -587,23 +1379,17 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
             const subSize = Math.max(10, Math.min(14, minDim * 0.11));
 
             return (
-              <g
-                key={hab.id}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (gestureRef.current?.moved) return;
-                  onSeleccionarHabitacion(hab.id);
-                }}
-                className="cursor-pointer"
-              >
-                {/* Suelo */}
+              <g key={hab.id}>
+                {/* Área interior clicable de la habitación */}
                 <rect
+                  data-hab-id={hab.id}
                   x={hab.x}
                   y={hab.y}
                   width={hab.anchoCm}
                   height={hab.largoCm}
                   fill={hab.esExterior ? '#e7d7c1' : hab.sueloColorHex || '#D8C8B8'}
                   fillOpacity={seleccionada ? 0.95 : 0.78}
+                  className="cursor-pointer"
                 />
                 {hab.esExterior && (
                   <rect
@@ -612,10 +1398,10 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                     width={hab.anchoCm}
                     height={hab.largoCm}
                     fill="url(#exteriorTile)"
+                    pointerEvents="none"
                   />
                 )}
 
-                {/* Highlight de selección */}
                 {seleccionada && (
                   <rect
                     x={hab.x + 3}
@@ -626,12 +1412,13 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                     stroke="#0284c7"
                     strokeWidth={3}
                     strokeDasharray="10 5"
+                    pointerEvents="none"
                   />
                 )}
 
-                {/* Zonas de techo (desniveles / falsos techos) con línea discontinua y etiqueta */}
+                {/* Zonas de techo (pointerEvents="none" para no bloquear clic en habitación) */}
                 {hab.zonasTecho.map((z) => (
-                  <g key={z.id}>
+                  <g key={z.id} pointerEvents="none">
                     <rect
                       x={hab.x + z.x}
                       y={hab.y + z.y}
@@ -657,11 +1444,11 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                   </g>
                 ))}
 
-                {/* Elementos arquitectónicos */}
+                {/* Elementos arquitectónicos (pointerEvents="none") */}
                 {hab.elementosArquitectonicos.map((el) => renderElemento2D(hab, el))}
 
-                {/* Etiqueta de nombre, m² y altura */}
-                <g className="pointer-events-none">
+                {/* Etiqueta de nombre, m² y altura (pointerEvents="none") */}
+                <g pointerEvents="none">
                   <text
                     x={hab.x + hab.anchoCm / 2}
                     y={hab.y + hab.largoCm / 2 - subSize * 0.6}
@@ -694,7 +1481,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
           {planta.habitaciones.map((hab) => {
             const seleccionada = hab.id === habitacionSeleccionadaId;
             return (
-              <g key={`walls-${hab.id}`} className="pointer-events-none">
+              <g key={`walls-${hab.id}`} pointerEvents="none">
                 {DIRECCIONES_PARED.map((dir) => {
                   const geom = obtenerSegmentosPared(hab, dir, planta.habitaciones);
                   const toCoords = (segInicio: number, segFin: number) => {
@@ -747,7 +1534,6 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                           />
                         );
                       })}
-                      {/* En pasos abiertos no se dibuja muro; solo guía muy tenue si está seleccionada */}
                       {seleccionada &&
                         geom.abiertos.map((seg, i) => {
                           const c = toCoords(seg.inicioCm, seg.finCm);
@@ -772,23 +1558,28 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
             );
           })}
 
-          {/* 3. Puertas y ventanas encima de los muros */}
-          {planta.habitaciones.map((hab) => (
-            <g key={`openings-${hab.id}`} className="pointer-events-none">
-              {hab.ventanas.map((v) => renderVentana2D(hab, v))}
-              {hab.puertas.map((p) => renderPuerta2D(hab, p))}
-            </g>
-          ))}
+          {/* 3. Puertas y ventanas de habitaciones NO seleccionadas (pointerEvents="none") */}
+          {planta.habitaciones
+            .filter((hab) => hab.id !== habitacionSeleccionadaId)
+            .map((hab) => (
+              <g key={`openings-bg-${hab.id}`} pointerEvents="none">
+                {hab.ventanas.map((v) => (
+                  <g key={v.id}>{renderVentanaVisual(hab, v, false, false)}</g>
+                ))}
+                {hab.puertas.map((p) => (
+                  <g key={p.id}>{renderPuertaVisual(hab, p, false, false)}</g>
+                ))}
+              </g>
+            ))}
 
-          {/* 4. Cotas automáticas en cm */}
+          {/* 4. Cotas automáticas en cm (pointerEvents="none") */}
           {mostrarCotas &&
             planta.habitaciones.map((hab) => {
               const seleccionada = hab.id === habitacionSeleccionadaId;
               const pref = hab.medidaConfirmada ? '' : '~';
               if (!seleccionada) {
-                // Cotas compactas interiores para habitaciones no seleccionadas
                 return (
-                  <g key={`dim-mini-${hab.id}`} className="pointer-events-none" opacity={0.75}>
+                  <g key={`dim-mini-${hab.id}`} pointerEvents="none" opacity={0.75}>
                     <text
                       x={hab.x + hab.anchoCm / 2}
                       y={hab.y + 15}
@@ -818,16 +1609,14 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
               return null;
             })}
 
-          {/* Cotas destacadas con líneas de extensión para la habitación seleccionada */}
           {mostrarCotas && habitacionSeleccionada && (
-            <g className="pointer-events-none">
+            <g pointerEvents="none">
               {(() => {
                 const h = habitacionSeleccionada;
                 const pref = h.medidaConfirmada ? '' : '~';
                 const off = 26;
                 return (
                   <>
-                    {/* Cota horizontal superior (anchoCm) */}
                     <line
                       x1={h.x}
                       y1={h.y - 6}
@@ -873,7 +1662,6 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                       {h.anchoCm} cm
                     </text>
 
-                    {/* Cota vertical izquierda (largoCm) */}
                     <line
                       x1={h.x - 6}
                       y1={h.y}
@@ -918,6 +1706,257 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                   </>
                 );
               })()}
+            </g>
+          )}
+
+          {/* 5. PRIORIDAD 1 y 0: Elementos arquitectónicos, puertas, ventanas y tiradores de la habitación seleccionada */}
+          {habitacionSeleccionada && (
+            <g>
+              {/* Elementos arquitectónicos clicables de la habitación seleccionada */}
+              {habitacionSeleccionada.elementosArquitectonicos.map((el) => {
+                const isV = el.anclaje === 'pared' && (el.pared === 'este' || el.pared === 'oeste');
+                const w = isV ? el.fondoCm : el.anchoCm;
+                const h = isV ? el.anchoCm : el.fondoCm;
+                const gx = habitacionSeleccionada.x + el.x;
+                const gy = habitacionSeleccionada.y + el.y;
+                const sel =
+                  elementoSeleccionado?.habitacionId === habitacionSeleccionada.id &&
+                  elementoSeleccionado.tipo === 'elemento' &&
+                  elementoSeleccionado.id === el.id;
+                return (
+                  <g key={`sel-el-${el.id}`}>
+                    <rect
+                      x={gx}
+                      y={gy}
+                      width={w}
+                      height={h}
+                      fill={sel ? 'rgba(14,165,233,0.12)' : 'transparent'}
+                      stroke={sel ? '#0284c7' : 'none'}
+                      strokeWidth={sel ? 2.5 : 0}
+                      strokeDasharray={sel ? '5 3' : undefined}
+                      className="cursor-pointer"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        onSeleccionarElemento({
+                          habitacionId: habitacionSeleccionada.id,
+                          tipo: 'elemento',
+                          id: el.id,
+                        });
+                      }}
+                    />
+                    {sel &&
+                      (['NO', 'NE', 'SO', 'SE'] as EsquinaResize[]).map((esq) => {
+                        const cx = esq === 'NO' || esq === 'SO' ? gx : gx + w;
+                        const cy = esq === 'NO' || esq === 'NE' ? gy : gy + h;
+                        const cursor =
+                          esq === 'NO' || esq === 'SE' ? 'nwse-resize' : 'nesw-resize';
+                        return (
+                          <g
+                            key={`el-h-${esq}`}
+                            style={{ cursor }}
+                            onPointerDown={(e) => handleResizeElemDown(e, el, esq)}
+                            onPointerMove={handleResizeElemMove}
+                            onPointerUp={handleResizeElemUp}
+                            onPointerCancel={handleResizeElemUp}
+                          >
+                            <circle cx={cx} cy={cy} r={handleHitR} fill="transparent" />
+                            <rect
+                              x={cx - handleVisualR}
+                              y={cy - handleVisualR}
+                              width={handleVisualR * 2}
+                              height={handleVisualR * 2}
+                              rx={2}
+                              fill="#ffffff"
+                              stroke="#0284c7"
+                              strokeWidth={2.2}
+                              pointerEvents="none"
+                            />
+                          </g>
+                        );
+                      })}
+                  </g>
+                );
+              })}
+
+              {/* Ventanas de la habitación seleccionada + tiradores de extremos si está seleccionada */}
+              {habitacionSeleccionada.ventanas.map((v) => {
+                const arrastrando = arrastrandoHuecoId === v.id;
+                const sel =
+                  elementoSeleccionado?.habitacionId === habitacionSeleccionada.id &&
+                  elementoSeleccionado.tipo === 'ventana' &&
+                  elementoSeleccionado.id === v.id;
+                const { x1, y1, x2, y2 } = obtenerGeometriaHueco2D(
+                  habitacionSeleccionada,
+                  v.pared,
+                  v.posicionCm,
+                  v.anchoCm,
+                );
+                const cursorResize =
+                  v.pared === 'norte' || v.pared === 'sur' ? 'ew-resize' : 'ns-resize';
+                return (
+                  <g key={`drag-v-${v.id}`}>
+                    <g
+                      style={{ cursor: arrastrando ? 'grabbing' : 'grab' }}
+                      onPointerDown={(e) =>
+                        handleHuecoPointerDown(
+                          e,
+                          'ventana',
+                          v.id,
+                          v.pared,
+                          v.posicionCm,
+                          v.anchoCm,
+                          v.altoCm,
+                        )
+                      }
+                      onPointerMove={handleHuecoPointerMove}
+                      onPointerUp={handleHuecoPointerUp}
+                      onPointerCancel={handleHuecoPointerUp}
+                    >
+                      {renderVentanaVisual(habitacionSeleccionada, v, true, arrastrando || sel)}
+                      <line
+                        x1={x1}
+                        y1={y1}
+                        x2={x2}
+                        y2={y2}
+                        stroke="transparent"
+                        strokeWidth={28}
+                        strokeLinecap="round"
+                      />
+                    </g>
+                    {sel && (
+                      <>
+                        {(
+                          [
+                            { ext: 'izquierda' as const, cx: x1, cy: y1 },
+                            { ext: 'derecha' as const, cx: x2, cy: y2 },
+                          ]
+                        ).map((hnd) => (
+                          <g
+                            key={`vh-${hnd.ext}`}
+                            style={{ cursor: cursorResize }}
+                            onPointerDown={(e) =>
+                              handleResizeHuecoDown(
+                                e,
+                                'ventana',
+                                v.id,
+                                v.pared,
+                                hnd.ext,
+                                v.posicionCm,
+                                v.anchoCm,
+                                v.altoCm,
+                              )
+                            }
+                            onPointerMove={handleResizeHuecoMove}
+                            onPointerUp={handleResizeHuecoUp}
+                            onPointerCancel={handleResizeHuecoUp}
+                          >
+                            <circle cx={hnd.cx} cy={hnd.cy} r={handleHitR} fill="transparent" />
+                            <circle
+                              cx={hnd.cx}
+                              cy={hnd.cy}
+                              r={handleVisualR}
+                              fill="#ffffff"
+                              stroke="#0284c7"
+                              strokeWidth={2.4}
+                              pointerEvents="none"
+                            />
+                          </g>
+                        ))}
+                      </>
+                    )}
+                  </g>
+                );
+              })}
+
+              {/* Puertas de la habitación seleccionada + tiradores de extremos si está seleccionada */}
+              {habitacionSeleccionada.puertas.map((p) => {
+                const arrastrando = arrastrandoHuecoId === p.id;
+                const sel =
+                  elementoSeleccionado?.habitacionId === habitacionSeleccionada.id &&
+                  elementoSeleccionado.tipo === 'puerta' &&
+                  elementoSeleccionado.id === p.id;
+                const { x1, y1, x2, y2 } = obtenerGeometriaHueco2D(
+                  habitacionSeleccionada,
+                  p.pared,
+                  p.posicionCm,
+                  p.anchoCm,
+                );
+                const cursorResize =
+                  p.pared === 'norte' || p.pared === 'sur' ? 'ew-resize' : 'ns-resize';
+                return (
+                  <g key={`drag-p-${p.id}`}>
+                    <g
+                      style={{ cursor: arrastrando ? 'grabbing' : 'grab' }}
+                      onPointerDown={(e) =>
+                        handleHuecoPointerDown(
+                          e,
+                          'puerta',
+                          p.id,
+                          p.pared,
+                          p.posicionCm,
+                          p.anchoCm,
+                          p.altoCm,
+                        )
+                      }
+                      onPointerMove={handleHuecoPointerMove}
+                      onPointerUp={handleHuecoPointerUp}
+                      onPointerCancel={handleHuecoPointerUp}
+                    >
+                      {renderPuertaVisual(habitacionSeleccionada, p, true, arrastrando || sel)}
+                      <line
+                        x1={x1}
+                        y1={y1}
+                        x2={x2}
+                        y2={y2}
+                        stroke="transparent"
+                        strokeWidth={28}
+                        strokeLinecap="round"
+                      />
+                    </g>
+                    {sel && (
+                      <>
+                        {(
+                          [
+                            { ext: 'izquierda' as const, cx: x1, cy: y1 },
+                            { ext: 'derecha' as const, cx: x2, cy: y2 },
+                          ]
+                        ).map((hnd) => (
+                          <g
+                            key={`ph-${hnd.ext}`}
+                            style={{ cursor: cursorResize }}
+                            onPointerDown={(e) =>
+                              handleResizeHuecoDown(
+                                e,
+                                'puerta',
+                                p.id,
+                                p.pared,
+                                hnd.ext,
+                                p.posicionCm,
+                                p.anchoCm,
+                                p.altoCm,
+                              )
+                            }
+                            onPointerMove={handleResizeHuecoMove}
+                            onPointerUp={handleResizeHuecoUp}
+                            onPointerCancel={handleResizeHuecoUp}
+                          >
+                            <circle cx={hnd.cx} cy={hnd.cy} r={handleHitR} fill="transparent" />
+                            <circle
+                              cx={hnd.cx}
+                              cy={hnd.cy}
+                              r={handleVisualR}
+                              fill="#ffffff"
+                              stroke="#0284c7"
+                              strokeWidth={2.4}
+                              pointerEvents="none"
+                            />
+                          </g>
+                        ))}
+                      </>
+                    )}
+                  </g>
+                );
+              })}
             </g>
           )}
         </svg>

@@ -1,19 +1,34 @@
-import React, { useMemo } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   DIRECCIONES_PARED,
+  DeslizamientoCorredera,
   DireccionPared,
   ETIQUETAS_INSTALACION,
-  ETIQUETAS_PARED,
   ElementoArquitectonico,
+  ElementoSeleccionado,
   Habitacion,
   InstalacionElectrica,
+  LadoBisagra,
   Planta,
+  SentidoApertura,
+  TipoAperturaVentana,
+  TipoElementoSeleccionado,
+  resolverAperturaPuerta,
+  resolverAperturaVentana,
+  resolverTamanoInstalacion,
 } from '../types/casa';
 import {
+  EsquinaResize,
+  RectAlzado,
   longitudParedCm,
-  obtenerPerfilTechoPared,
-  obtenerSegmentosPared,
+  obtenerPerfilTechoParedInterior,
+  obtenerSegmentosParedInterior,
+  pantallaASvgCm,
+  redimensionarRectEnAlzado,
+  redondearCm,
+  svgCmAPantallaContenedor,
 } from '../utils/geometria';
+import { etiquetaParedCompleta, etiquetaParedConPosicion } from '../utils/orientacion';
 
 interface AlzadoParedViewProps {
   planta: Planta;
@@ -21,6 +36,189 @@ interface AlzadoParedViewProps {
   paredActiva: DireccionPared;
   onCambiarPared: (dir: DireccionPared) => void;
   onSeleccionarHabitacion: (id: string) => void;
+  onActualizarHabitacion: (hab: Habitacion) => void;
+  orientacionNorteGrados: number;
+  elementoSeleccionado: ElementoSeleccionado | null;
+  onSeleccionarElemento: (sel: ElementoSeleccionado | null) => void;
+  onInicioInteraccion?: () => void;
+  onFinInteraccion?: () => void;
+}
+
+interface DragAlzadoState {
+  tipo: TipoElementoSeleccionado;
+  id: string;
+  pointerId: number;
+  grabOffsetX: number;
+  grabOffsetY: number;
+  anchoCm: number;
+  altoCm: number;
+}
+
+interface ResizeAlzadoState {
+  tipo: TipoElementoSeleccionado;
+  id: string;
+  esquina: EsquinaResize;
+  pointerId: number;
+  rectInicial: RectAlzado;
+  minW: number;
+  minH: number;
+  fijarSuelo: boolean;
+}
+
+interface TooltipAlzado {
+  left: number;
+  top: number;
+  modo: 'mover' | 'redimensionar';
+  anchoCm: number;
+  altoCm: number;
+  izqCm: number;
+  derCm: number;
+  alturaSueloCm?: number;
+}
+
+function calcularCoordsPlantaElementoEnPared(
+  hab: Habitacion,
+  pared: DireccionPared,
+  posicionParedCm: number,
+  anchoElCm: number,
+  fondoCm: number,
+): { x: number; y: number } {
+  switch (pared) {
+    case 'norte':
+      return { x: posicionParedCm, y: 0 };
+    case 'sur':
+      return {
+        x: Math.max(0, redondearCm(hab.anchoCm - posicionParedCm - anchoElCm)),
+        y: Math.max(0, hab.largoCm - fondoCm),
+      };
+    case 'oeste':
+      return {
+        x: 0,
+        y: Math.max(0, redondearCm(hab.largoCm - posicionParedCm - anchoElCm)),
+      };
+    case 'este':
+      return { x: Math.max(0, hab.anchoCm - fondoCm), y: posicionParedCm };
+  }
+}
+
+function resumenAperturaTexto(cfg: {
+  tipoApertura: TipoAperturaVentana;
+  sentidoApertura: SentidoApertura;
+  ladoBisagra: LadoBisagra;
+  deslizamientoCorredera: DeslizamientoCorredera;
+}): string {
+  if (cfg.tipoApertura === 'fija') return 'Fija';
+  if (cfg.tipoApertura === 'corredera') {
+    const dir =
+      cfg.deslizamientoCorredera === 'doble'
+        ? '2 hojas'
+        : cfg.deslizamientoCorredera === 'izquierda'
+          ? '← izq.'
+          : 'der. →';
+    return `Corredera (${dir})`;
+  }
+  const sent = cfg.sentidoApertura === 'interior' ? 'int.' : 'ext.';
+  if (cfg.tipoApertura === 'doble_hoja') return `Doble hoja (${sent})`;
+  return `1 hoja (${sent}, bis. ${cfg.ladoBisagra === 'izquierda' ? 'izq.' : 'der.'})`;
+}
+
+function renderSimboloAperturaAlzado(
+  x: number,
+  yTop: number,
+  w: number,
+  h: number,
+  cfg: {
+    tipoApertura: TipoAperturaVentana;
+    sentidoApertura: SentidoApertura;
+    ladoBisagra: LadoBisagra;
+    deslizamientoCorredera: DeslizamientoCorredera;
+  },
+  esVentana: boolean,
+) {
+  const stroke = esVentana ? '#0284c7' : '#64748b';
+  const yMid = yTop + h / 2;
+  const yBot = yTop + h;
+  const dash = cfg.sentidoApertura === 'exterior' ? '2 3' : '5 4';
+
+  if (cfg.tipoApertura === 'fija') {
+    return (
+      <g pointerEvents="none" opacity={0.45}>
+        <line x1={x + 10} y1={yTop + 24} x2={x + 24} y2={yTop + 10} stroke={stroke} strokeWidth={1.5} />
+        <line x1={x + 12} y1={yTop + 34} x2={x + 34} y2={yTop + 12} stroke={stroke} strokeWidth={1.2} />
+      </g>
+    );
+  }
+
+  if (cfg.tipoApertura === 'hoja') {
+    const bx = cfg.ladoBisagra === 'izquierda' ? x : x + w;
+    const ox = cfg.ladoBisagra === 'izquierda' ? x + w : x;
+    const manillaX = cfg.ladoBisagra === 'izquierda' ? x + w - 10 : x + 10;
+    return (
+      <g pointerEvents="none">
+        <polyline
+          points={`${ox},${yTop} ${bx},${yMid} ${ox},${yBot}`}
+          fill="none"
+          stroke={stroke}
+          strokeWidth={1.4}
+          strokeDasharray={dash}
+          opacity={0.65}
+        />
+        <circle cx={manillaX} cy={esVentana ? yMid : yBot - 100} r={3.2} fill={stroke} />
+      </g>
+    );
+  }
+
+  if (cfg.tipoApertura === 'doble_hoja') {
+    const mx = x + w / 2;
+    return (
+      <g pointerEvents="none">
+        <line x1={mx} y1={yTop} x2={mx} y2={yBot} stroke={stroke} strokeWidth={1.6} />
+        <polyline
+          points={`${mx},${yTop} ${x},${yMid} ${mx},${yBot}`}
+          fill="none"
+          stroke={stroke}
+          strokeWidth={1.3}
+          strokeDasharray={dash}
+          opacity={0.6}
+        />
+        <polyline
+          points={`${mx},${yTop} ${x + w},${yMid} ${mx},${yBot}`}
+          fill="none"
+          stroke={stroke}
+          strokeWidth={1.3}
+          strokeDasharray={dash}
+          opacity={0.6}
+        />
+        <circle cx={mx - 8} cy={esVentana ? yMid : yBot - 100} r={2.8} fill={stroke} />
+        <circle cx={mx + 8} cy={esVentana ? yMid : yBot - 100} r={2.8} fill={stroke} />
+      </g>
+    );
+  }
+
+  const mx = x + w / 2;
+  const arrowY = yTop + Math.min(26, h * 0.24);
+  const arrowLen = Math.min(26, w * 0.2);
+  return (
+    <g pointerEvents="none">
+      <line x1={mx} y1={yTop} x2={mx} y2={yBot} stroke={stroke} strokeWidth={1.8} opacity={0.75} />
+      {(cfg.deslizamientoCorredera === 'izquierda' || cfg.deslizamientoCorredera === 'doble') && (
+        <g stroke={stroke} strokeWidth={1.8} fill="none" strokeLinecap="round" strokeLinejoin="round">
+          <line x1={mx + arrowLen} y1={arrowY} x2={mx + 6} y2={arrowY} />
+          <polyline
+            points={`${mx + 12},${arrowY - 4.5} ${mx + 6},${arrowY} ${mx + 12},${arrowY + 4.5}`}
+          />
+        </g>
+      )}
+      {(cfg.deslizamientoCorredera === 'derecha' || cfg.deslizamientoCorredera === 'doble') && (
+        <g stroke={stroke} strokeWidth={1.8} fill="none" strokeLinecap="round" strokeLinejoin="round">
+          <line x1={mx - arrowLen} y1={arrowY} x2={mx - 6} y2={arrowY} />
+          <polyline
+            points={`${mx - 12},${arrowY - 4.5} ${mx - 6},${arrowY} ${mx - 12},${arrowY + 4.5}`}
+          />
+        </g>
+      )}
+    </g>
+  );
 }
 
 function colorInstalacion(tipo: InstalacionElectrica['tipo']): string {
@@ -51,74 +249,48 @@ function renderIconoInstalacion(
   switch (inst.tipo) {
     case 'enchufe':
       return (
-        <g>
-          <circle cx={cx} cy={cy} r={8} fill="#ffffff" stroke={color} strokeWidth={2.2} />
-          <circle cx={cx - 3} cy={cy} r={1.6} fill={color} />
-          <circle cx={cx + 3} cy={cy} r={1.6} fill={color} />
+        <g pointerEvents="none">
+          <circle cx={cx} cy={cy} r={6.5} fill="#ffffff" stroke={color} strokeWidth={2} />
+          <circle cx={cx - 2.4} cy={cy} r={1.4} fill={color} />
+          <circle cx={cx + 2.4} cy={cy} r={1.4} fill={color} />
         </g>
       );
     case 'interruptor':
       return (
-        <g>
+        <g pointerEvents="none">
           <rect
-            x={cx - 7.5}
-            y={cy - 7.5}
-            width={15}
-            height={15}
-            rx={3}
+            x={cx - 6.5}
+            y={cy - 6.5}
+            width={13}
+            height={13}
+            rx={2.5}
             fill="#ffffff"
             stroke={color}
-            strokeWidth={2.2}
+            strokeWidth={2}
           />
-          <line x1={cx - 3} y1={cy + 3} x2={cx + 3} y2={cy - 3} stroke={color} strokeWidth={2.2} />
+          <line x1={cx - 2.5} y1={cy + 2.5} x2={cx + 2.5} y2={cy - 2.5} stroke={color} strokeWidth={2} />
         </g>
       );
     case 'punto_luz':
       return (
-        <g>
-          <circle cx={cx} cy={cy} r={8} fill="#fef9c3" stroke={color} strokeWidth={2.2} />
-          <line x1={cx - 5} y1={cy - 5} x2={cx + 5} y2={cy + 5} stroke={color} strokeWidth={2} />
-          <line x1={cx + 5} y1={cy - 5} x2={cx - 5} y2={cy + 5} stroke={color} strokeWidth={2} />
+        <g pointerEvents="none">
+          <circle cx={cx} cy={cy} r={6.5} fill="#fef9c3" stroke={color} strokeWidth={2} />
+          <line x1={cx - 4} y1={cy - 4} x2={cx + 4} y2={cy + 4} stroke={color} strokeWidth={1.8} />
+          <line x1={cx + 4} y1={cy - 4} x2={cx - 4} y2={cy + 4} stroke={color} strokeWidth={1.8} />
         </g>
       );
     case 'toma_tv':
       return (
-        <g>
+        <g pointerEvents="none">
           <rect
-            x={cx - 9}
-            y={cy - 7}
-            width={18}
-            height={14}
-            rx={2.5}
+            x={cx - 8}
+            y={cy - 6}
+            width={16}
+            height={12}
+            rx={2}
             fill="#ffffff"
             stroke={color}
-            strokeWidth={2}
-          />
-          <text
-            x={cx}
-            y={cy + 0.5}
-            textAnchor="middle"
-            dominantBaseline="middle"
-            fontSize={7.5}
-            fontWeight={800}
-            fill={color}
-          >
-            TV
-          </text>
-        </g>
-      );
-    case 'toma_red':
-      return (
-        <g>
-          <rect
-            x={cx - 9}
-            y={cy - 7}
-            width={18}
-            height={14}
-            rx={2.5}
-            fill="#ffffff"
-            stroke={color}
-            strokeWidth={2}
+            strokeWidth={1.8}
           />
           <text
             x={cx}
@@ -129,20 +301,46 @@ function renderIconoInstalacion(
             fontWeight={800}
             fill={color}
           >
+            TV
+          </text>
+        </g>
+      );
+    case 'toma_red':
+      return (
+        <g pointerEvents="none">
+          <rect
+            x={cx - 8.5}
+            y={cy - 6}
+            width={17}
+            height={12}
+            rx={2}
+            fill="#ffffff"
+            stroke={color}
+            strokeWidth={1.8}
+          />
+          <text
+            x={cx}
+            y={cy + 0.5}
+            textAnchor="middle"
+            dominantBaseline="middle"
+            fontSize={6.5}
+            fontWeight={800}
+            fill={color}
+          >
             LAN
           </text>
         </g>
       );
     case 'termostato':
       return (
-        <g>
-          <circle cx={cx} cy={cy} r={8.5} fill="#ffffff" stroke={color} strokeWidth={2.2} />
+        <g pointerEvents="none">
+          <circle cx={cx} cy={cy} r={7.5} fill="#ffffff" stroke={color} strokeWidth={2} />
           <text
             x={cx}
             y={cy + 0.5}
             textAnchor="middle"
             dominantBaseline="middle"
-            fontSize={7.5}
+            fontSize={7}
             fontWeight={800}
             fill={color}
           >
@@ -153,20 +351,27 @@ function renderIconoInstalacion(
     default:
       return (
         <polygon
-          points={`${cx},${cy - 8} ${cx + 8},${cy} ${cx},${cy + 8} ${cx - 8},${cy}`}
+          points={`${cx},${cy - 7} ${cx + 7},${cy} ${cx},${cy + 7} ${cx - 7},${cy}`}
           fill="#ffffff"
           stroke={color}
-          strokeWidth={2.2}
+          strokeWidth={2}
+          pointerEvents="none"
         />
       );
   }
 }
 
-function renderElementoAlzado(el: ElementoArquitectonico, maxH: number) {
+function renderElementoVisualAlzado(
+  el: ElementoArquitectonico,
+  maxH: number,
+  seleccionado: boolean,
+  arrastrando: boolean,
+) {
   const x = el.posicionParedCm;
   const yTop = maxH - (el.alturaSueloCm + el.altoCm);
   const w = el.anchoCm;
   const h = el.altoCm;
+  const strokeColor = arrastrando ? '#0284c7' : seleccionado ? '#0284c7' : '#57534e';
 
   if (el.tipo === 'armario_empotrado') {
     const puertas = Math.max(2, Math.round(w / 55));
@@ -182,19 +387,20 @@ function renderElementoAlzado(el: ElementoArquitectonico, maxH: number) {
           y2={yTop + h}
           stroke="#78716c"
           strokeWidth={1.6}
+          pointerEvents="none"
         />,
       );
     }
     return (
-      <g key={el.id}>
+      <>
         <rect
           x={x}
           y={yTop}
           width={w}
           height={h}
-          fill="#e7e5e4"
-          stroke="#57534e"
-          strokeWidth={2.2}
+          fill={seleccionado ? '#f5f5f4' : '#e7e5e4'}
+          stroke={strokeColor}
+          strokeWidth={seleccionado ? 3 : 2.2}
         />
         {divisiones}
         <text
@@ -205,6 +411,7 @@ function renderElementoAlzado(el: ElementoArquitectonico, maxH: number) {
           fontSize={12}
           fontWeight={700}
           fill="#44403c"
+          pointerEvents="none"
         >
           {el.nombre}
         </text>
@@ -215,10 +422,11 @@ function renderElementoAlzado(el: ElementoArquitectonico, maxH: number) {
           dominantBaseline="middle"
           fontSize={10.5}
           fill="#57534e"
+          pointerEvents="none"
         >
           {el.anchoCm} × {el.altoCm} cm
         </text>
-      </g>
+      </>
     );
   }
 
@@ -236,11 +444,12 @@ function renderElementoAlzado(el: ElementoArquitectonico, maxH: number) {
           y2={yTop + h - 3}
           stroke="#94a3b8"
           strokeWidth={1.4}
+          pointerEvents="none"
         />,
       );
     }
     return (
-      <g key={el.id}>
+      <>
         <rect
           x={x}
           y={yTop}
@@ -248,8 +457,8 @@ function renderElementoAlzado(el: ElementoArquitectonico, maxH: number) {
           height={h}
           rx={4}
           fill="#f8fafc"
-          stroke="#475569"
-          strokeWidth={2}
+          stroke={seleccionado ? '#0284c7' : '#475569'}
+          strokeWidth={seleccionado ? 3 : 2}
         />
         {ribs}
         <text
@@ -259,15 +468,16 @@ function renderElementoAlzado(el: ElementoArquitectonico, maxH: number) {
           fontSize={10}
           fontWeight={600}
           fill="#334155"
+          pointerEvents="none"
         >
           {el.nombre} ({w}×{h})
         </text>
-      </g>
+      </>
     );
   }
 
   return (
-    <g key={el.id}>
+    <>
       <rect
         x={x}
         y={yTop}
@@ -275,8 +485,8 @@ function renderElementoAlzado(el: ElementoArquitectonico, maxH: number) {
         height={h}
         rx={3}
         fill="#e0f2fe"
-        stroke="#0369a1"
-        strokeWidth={2}
+        stroke={seleccionado ? '#0284c7' : '#0369a1'}
+        strokeWidth={seleccionado ? 3 : 2}
       />
       <text
         x={x + w / 2}
@@ -286,10 +496,11 @@ function renderElementoAlzado(el: ElementoArquitectonico, maxH: number) {
         fontSize={11}
         fontWeight={700}
         fill="#0c4a6e"
+        pointerEvents="none"
       >
         {el.nombre}
       </text>
-    </g>
+    </>
   );
 }
 
@@ -299,17 +510,43 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
   paredActiva,
   onCambiarPared,
   onSeleccionarHabitacion,
+  onActualizarHabitacion,
+  orientacionNorteGrados,
+  elementoSeleccionado,
+  onSeleccionarElemento,
+  onInicioInteraccion,
+  onFinInteraccion,
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const dragRef = useRef<DragAlzadoState | null>(null);
+  const resizeRef = useRef<ResizeAlzadoState | null>(null);
+  const [activoId, setActivoId] = useState<string | null>(null);
+  const [tooltip, setTooltip] = useState<TooltipAlzado | null>(null);
+
+  const actualizarTooltipAlzado = useCallback(
+    (
+      svgX: number,
+      svgY: number,
+      datosTip: Omit<TooltipAlzado, 'left' | 'top'>,
+    ) => {
+      if (!svgRef.current || !containerRef.current) return;
+      const screen = svgCmAPantallaContenedor(svgRef.current, containerRef.current, svgX, svgY);
+      if (!screen) return;
+      const cw = containerRef.current.clientWidth;
+      const left = Math.max(120, Math.min(cw - 120, screen.left));
+      const top = Math.max(46, screen.top - 56);
+      setTooltip({ left, top, ...datosTip });
+    },
+    [],
+  );
+
   const datos = useMemo(() => {
     if (!habitacion) return null;
     const wallLen = longitudParedCm(habitacion, paredActiva);
-    const geom = obtenerSegmentosPared(habitacion, paredActiva, planta.habitaciones);
-    const perfil = obtenerPerfilTechoPared(habitacion, paredActiva);
-    const maxH = Math.max(
-      habitacion.alturaTechoCm,
-      ...perfil.map((t) => t.alturaCm),
-      260,
-    );
+    const geom = obtenerSegmentosParedInterior(habitacion, paredActiva, planta.habitaciones);
+    const perfil = obtenerPerfilTechoParedInterior(habitacion, paredActiva);
+    const maxH = Math.max(habitacion.alturaTechoCm, ...perfil.map((t) => t.alturaCm), 260);
     const puertas = habitacion.puertas.filter((p) => p.pared === paredActiva);
     const ventanas = habitacion.ventanas.filter((v) => v.pared === paredActiva);
     const instalaciones = habitacion.instalaciones.filter((i) => i.pared === paredActiva);
@@ -335,15 +572,342 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
       <div className="flex h-full flex-col items-center justify-center p-8 text-center text-slate-500">
         <p className="text-base font-medium text-slate-700">Selecciona una habitación</p>
         <p className="mt-1 text-sm">
-          Elige una estancia para ver el alzado frontal de sus paredes Norte, Sur, Este u Oeste.
+          Elige una estancia para ver el alzado frontal de sus paredes.
         </p>
       </div>
     );
   }
 
-  const { wallLen, geom, perfil, maxH, puertas, ventanas, instalaciones, instalacionesTecho, elementos } =
-    datos;
+  const {
+    wallLen,
+    geom,
+    perfil,
+    maxH,
+    puertas,
+    ventanas,
+    instalaciones,
+    instalacionesTecho,
+    elementos,
+  } = datos;
   const pared = habitacion.paredes[paredActiva];
+
+  const esSeleccionado = (tipo: TipoElementoSeleccionado, id: string) =>
+    elementoSeleccionado?.habitacionId === habitacion.id &&
+    elementoSeleccionado.tipo === tipo &&
+    elementoSeleccionado.id === id;
+
+  // --- MOVER CUERPO DEL ELEMENTO ---
+  const iniciarMovimiento = (
+    e: React.PointerEvent<SVGGElement>,
+    tipo: TipoElementoSeleccionado,
+    id: string,
+    rect: RectAlzado,
+  ) => {
+    if (!svgRef.current) return;
+    const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
+    if (!pt) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+
+    onSeleccionarElemento({ habitacionId: habitacion.id, tipo, id });
+    onInicioInteraccion?.();
+
+    const yTop = maxH - (rect.alturaSueloCm + rect.altoCm);
+    dragRef.current = {
+      tipo,
+      id,
+      pointerId: e.pointerId,
+      grabOffsetX: pt.x - rect.posicionCm,
+      grabOffsetY: pt.y - yTop,
+      anchoCm: rect.anchoCm,
+      altoCm: rect.altoCm,
+    };
+    setActivoId(id);
+
+    const der = Math.max(0, Math.round(wallLen - rect.posicionCm - rect.anchoCm));
+    actualizarTooltipAlzado(rect.posicionCm + rect.anchoCm / 2, yTop, {
+      modo: 'mover',
+      anchoCm: Math.round(rect.anchoCm),
+      altoCm: Math.round(rect.altoCm),
+      izqCm: Math.round(rect.posicionCm),
+      derCm: der,
+      alturaSueloCm: tipo === 'puerta' ? undefined : Math.round(rect.alturaSueloCm),
+    });
+  };
+
+  const handleMoverPointerMove = (e: React.PointerEvent<SVGGElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || !svgRef.current) return;
+    e.stopPropagation();
+    const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
+    if (!pt) return;
+
+    const maxPos = Math.max(0, wallLen - drag.anchoCm);
+    const nuevaPos = Math.max(0, Math.min(Math.round(maxPos), Math.round(pt.x - drag.grabOffsetX)));
+    const nuevaDer = Math.max(0, Math.round(wallLen - nuevaPos - drag.anchoCm));
+
+    if (drag.tipo === 'puerta') {
+      const actual = habitacion.puertas.find((p) => p.id === drag.id);
+      if (actual && actual.posicionCm !== nuevaPos) {
+        onActualizarHabitacion({
+          ...habitacion,
+          puertas: habitacion.puertas.map((p) =>
+            p.id === drag.id ? { ...p, posicionCm: nuevaPos } : p,
+          ),
+        });
+      }
+      actualizarTooltipAlzado(nuevaPos + drag.anchoCm / 2, maxH - drag.altoCm, {
+        modo: 'mover',
+        anchoCm: Math.round(drag.anchoCm),
+        altoCm: Math.round(drag.altoCm),
+        izqCm: nuevaPos,
+        derCm: nuevaDer,
+      });
+      return;
+    }
+
+    const nuevoYTop = pt.y - drag.grabOffsetY;
+    const rawAlturaSuelo = maxH - nuevoYTop - drag.altoCm;
+    const maxAlturaSuelo = Math.max(0, habitacion.alturaTechoCm - drag.altoCm);
+    const nuevaAlturaSuelo = Math.max(
+      0,
+      Math.min(Math.round(maxAlturaSuelo), Math.round(rawAlturaSuelo)),
+    );
+
+    if (drag.tipo === 'ventana') {
+      const actual = habitacion.ventanas.find((v) => v.id === drag.id);
+      if (
+        actual &&
+        (actual.posicionCm !== nuevaPos || actual.alturaSueloCm !== nuevaAlturaSuelo)
+      ) {
+        onActualizarHabitacion({
+          ...habitacion,
+          ventanas: habitacion.ventanas.map((v) =>
+            v.id === drag.id
+              ? { ...v, posicionCm: nuevaPos, alturaSueloCm: nuevaAlturaSuelo }
+              : v,
+          ),
+        });
+      }
+    } else if (drag.tipo === 'instalacion') {
+      const actual = habitacion.instalaciones.find((i) => i.id === drag.id);
+      if (
+        actual &&
+        (actual.posicionCm !== nuevaPos || actual.alturaSueloCm !== nuevaAlturaSuelo)
+      ) {
+        onActualizarHabitacion({
+          ...habitacion,
+          instalaciones: habitacion.instalaciones.map((i) =>
+            i.id === drag.id
+              ? { ...i, posicionCm: nuevaPos, alturaSueloCm: nuevaAlturaSuelo }
+              : i,
+          ),
+        });
+      }
+    } else if (drag.tipo === 'elemento') {
+      const actual = habitacion.elementosArquitectonicos.find((el) => el.id === drag.id);
+      if (
+        actual &&
+        (actual.posicionParedCm !== nuevaPos || actual.alturaSueloCm !== nuevaAlturaSuelo)
+      ) {
+        const coords = calcularCoordsPlantaElementoEnPared(
+          habitacion,
+          paredActiva,
+          nuevaPos,
+          actual.anchoCm,
+          actual.fondoCm,
+        );
+        onActualizarHabitacion({
+          ...habitacion,
+          elementosArquitectonicos: habitacion.elementosArquitectonicos.map((el) =>
+            el.id === drag.id
+              ? {
+                  ...el,
+                  posicionParedCm: nuevaPos,
+                  alturaSueloCm: nuevaAlturaSuelo,
+                  ...coords,
+                }
+              : el,
+          ),
+        });
+      }
+    }
+
+    actualizarTooltipAlzado(
+      nuevaPos + drag.anchoCm / 2,
+      maxH - (nuevaAlturaSuelo + drag.altoCm),
+      {
+        modo: 'mover',
+        anchoCm: Math.round(drag.anchoCm),
+        altoCm: Math.round(drag.altoCm),
+        izqCm: nuevaPos,
+        derCm: nuevaDer,
+        alturaSueloCm: nuevaAlturaSuelo,
+      },
+    );
+  };
+
+  const handleMoverPointerUp = (e: React.PointerEvent<SVGGElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragRef.current = null;
+    setActivoId(null);
+    setTooltip(null);
+    onFinInteraccion?.();
+  };
+
+  // --- REDIMENSIONAR DESDE TIRADORES DE ESQUINA (PRIORIDAD MÁXIMA) ---
+  const iniciarResize = (
+    e: React.PointerEvent<SVGGElement>,
+    tipo: TipoElementoSeleccionado,
+    id: string,
+    esquina: EsquinaResize,
+    rectInicial: RectAlzado,
+    minW: number,
+    minH: number,
+    fijarSuelo: boolean,
+  ) => {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    onInicioInteraccion?.();
+
+    resizeRef.current = {
+      tipo,
+      id,
+      esquina,
+      pointerId: e.pointerId,
+      rectInicial,
+      minW,
+      minH,
+      fijarSuelo,
+    };
+    setActivoId(id);
+
+    const yTop = maxH - (rectInicial.alturaSueloCm + rectInicial.altoCm);
+    actualizarTooltipAlzado(rectInicial.posicionCm + rectInicial.anchoCm / 2, yTop, {
+      modo: 'redimensionar',
+      anchoCm: Math.round(rectInicial.anchoCm),
+      altoCm: Math.round(rectInicial.altoCm),
+      izqCm: Math.round(rectInicial.posicionCm),
+      derCm: Math.max(0, Math.round(wallLen - rectInicial.posicionCm - rectInicial.anchoCm)),
+      alturaSueloCm: fijarSuelo ? undefined : Math.round(rectInicial.alturaSueloCm),
+    });
+  };
+
+  const handleResizePointerMove = (e: React.PointerEvent<SVGGElement>) => {
+    const rs = resizeRef.current;
+    if (!rs || rs.pointerId !== e.pointerId || !svgRef.current) return;
+    e.stopPropagation();
+    const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
+    if (!pt) return;
+
+    const res = redimensionarRectEnAlzado(
+      rs.rectInicial,
+      rs.esquina,
+      pt.x,
+      pt.y,
+      maxH,
+      wallLen,
+      habitacion.alturaTechoCm,
+      rs.minW,
+      rs.minH,
+      rs.fijarSuelo,
+    );
+
+    if (rs.tipo === 'puerta') {
+      onActualizarHabitacion({
+        ...habitacion,
+        puertas: habitacion.puertas.map((p) =>
+          p.id === rs.id
+            ? { ...p, posicionCm: res.posicionCm, anchoCm: res.anchoCm, altoCm: res.altoCm }
+            : p,
+        ),
+      });
+    } else if (rs.tipo === 'ventana') {
+      onActualizarHabitacion({
+        ...habitacion,
+        ventanas: habitacion.ventanas.map((v) =>
+          v.id === rs.id
+            ? {
+                ...v,
+                posicionCm: res.posicionCm,
+                alturaSueloCm: res.alturaSueloCm,
+                anchoCm: res.anchoCm,
+                altoCm: res.altoCm,
+              }
+            : v,
+        ),
+      });
+    } else if (rs.tipo === 'instalacion') {
+      onActualizarHabitacion({
+        ...habitacion,
+        instalaciones: habitacion.instalaciones.map((i) =>
+          i.id === rs.id
+            ? {
+                ...i,
+                posicionCm: res.posicionCm,
+                alturaSueloCm: res.alturaSueloCm,
+                anchoCm: res.anchoCm,
+                altoCm: res.altoCm,
+              }
+            : i,
+        ),
+      });
+    } else if (rs.tipo === 'elemento') {
+      const actual = habitacion.elementosArquitectonicos.find((el) => el.id === rs.id);
+      if (actual) {
+        const coords = calcularCoordsPlantaElementoEnPared(
+          habitacion,
+          paredActiva,
+          res.posicionCm,
+          res.anchoCm,
+          actual.fondoCm,
+        );
+        onActualizarHabitacion({
+          ...habitacion,
+          elementosArquitectonicos: habitacion.elementosArquitectonicos.map((el) =>
+            el.id === rs.id
+              ? {
+                  ...el,
+                  posicionParedCm: res.posicionCm,
+                  alturaSueloCm: res.alturaSueloCm,
+                  anchoCm: res.anchoCm,
+                  altoCm: res.altoCm,
+                  ...coords,
+                }
+              : el,
+          ),
+        });
+      }
+    }
+
+    const yTop = maxH - (res.alturaSueloCm + res.altoCm);
+    actualizarTooltipAlzado(res.posicionCm + res.anchoCm / 2, yTop, {
+      modo: 'redimensionar',
+      anchoCm: res.anchoCm,
+      altoCm: res.altoCm,
+      izqCm: res.posicionCm,
+      derCm: Math.max(0, Math.round(wallLen - res.posicionCm - res.anchoCm)),
+      alturaSueloCm: rs.fijarSuelo ? undefined : res.alturaSueloCm,
+    });
+  };
+
+  const handleResizePointerUp = (e: React.PointerEvent<SVGGElement>) => {
+    const rs = resizeRef.current;
+    if (!rs || rs.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    resizeRef.current = null;
+    setActivoId(null);
+    setTooltip(null);
+    onFinInteraccion?.();
+  };
 
   // Construcción del polígono de pared respetando el perfil escalonado del techo
   const polyPoints: string[] = [`0,${maxH}`];
@@ -363,12 +927,93 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
   const vbW = Math.max(200, wallLen) + padLeft + padRight;
   const vbH = maxH + padTop + padBottom;
 
+  // Tamaño de tirador adaptado al viewBox (área táctil >= 28px en iPad)
+  const handleR = Math.max(4.5, Math.min(7, vbW * 0.011));
+  const hitR = Math.max(15, vbW * 0.032);
+
+  // Determinar tiradores del elemento actualmente seleccionado en esta pared
+  const tiradoresActivos = (() => {
+    if (!elementoSeleccionado || elementoSeleccionado.habitacionId !== habitacion.id) return null;
+    if (elementoSeleccionado.tipo === 'puerta') {
+      const p = puertas.find((item) => item.id === elementoSeleccionado.id);
+      if (!p) return null;
+      return {
+        tipo: 'puerta' as const,
+        id: p.id,
+        rect: { posicionCm: p.posicionCm, alturaSueloCm: 0, anchoCm: p.anchoCm, altoCm: p.altoCm },
+        esquinas: ['NO', 'NE'] as EsquinaResize[],
+        minW: 40,
+        minH: 100,
+        fijarSuelo: true,
+      };
+    }
+    if (elementoSeleccionado.tipo === 'ventana') {
+      const v = ventanas.find((item) => item.id === elementoSeleccionado.id);
+      if (!v) return null;
+      return {
+        tipo: 'ventana' as const,
+        id: v.id,
+        rect: {
+          posicionCm: v.posicionCm,
+          alturaSueloCm: v.alturaSueloCm,
+          anchoCm: v.anchoCm,
+          altoCm: v.altoCm,
+        },
+        esquinas: ['NO', 'NE', 'SO', 'SE'] as EsquinaResize[],
+        minW: 30,
+        minH: 30,
+        fijarSuelo: false,
+      };
+    }
+    if (elementoSeleccionado.tipo === 'elemento') {
+      const el = elementos.find((item) => item.id === elementoSeleccionado.id);
+      if (!el) return null;
+      return {
+        tipo: 'elemento' as const,
+        id: el.id,
+        rect: {
+          posicionCm: el.posicionParedCm,
+          alturaSueloCm: el.alturaSueloCm,
+          anchoCm: el.anchoCm,
+          altoCm: el.altoCm,
+        },
+        esquinas: ['NO', 'NE', 'SO', 'SE'] as EsquinaResize[],
+        minW: 10,
+        minH: 10,
+        fijarSuelo: false,
+      };
+    }
+    if (elementoSeleccionado.tipo === 'instalacion') {
+      const inst = instalaciones.find((item) => item.id === elementoSeleccionado.id);
+      if (!inst) return null;
+      const tam = resolverTamanoInstalacion(inst);
+      return {
+        tipo: 'instalacion' as const,
+        id: inst.id,
+        rect: {
+          posicionCm: inst.posicionCm,
+          alturaSueloCm: inst.alturaSueloCm,
+          anchoCm: tam.anchoCm,
+          altoCm: tam.altoCm,
+        },
+        esquinas: ['NO', 'NE', 'SO', 'SE'] as EsquinaResize[],
+        minW: 5,
+        minH: 5,
+        fijarSuelo: false,
+      };
+    }
+    return null;
+  })();
+
   return (
     <div className="flex h-full flex-col bg-slate-100">
       {/* Barra de selección de habitación y pared */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5">
         <div className="flex items-center gap-2">
-          <label htmlFor="alzado-hab-select" className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+          <label
+            htmlFor="alzado-hab-select"
+            className="text-xs font-semibold uppercase tracking-wide text-slate-500"
+          >
             Estancia
           </label>
           <select
@@ -385,8 +1030,7 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
           </select>
         </div>
 
-        {/* Selector táctil de 4 paredes */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {DIRECCIONES_PARED.map((dir) => {
             const p = habitacion.paredes[dir];
             const active = dir === paredActiva;
@@ -395,13 +1039,13 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
                 key={dir}
                 type="button"
                 onClick={() => onCambiarPared(dir)}
-                className={`min-h-[40px] rounded-lg px-3 py-1.5 text-sm font-semibold transition ${
+                className={`min-h-[40px] rounded-lg px-2.5 py-1.5 text-xs font-semibold transition sm:px-3 sm:text-sm ${
                   active
                     ? 'bg-slate-900 text-white shadow-sm'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
-                {ETIQUETAS_PARED[dir]}
+                {etiquetaParedConPosicion(dir, orientacionNorteGrados)}
                 {p.tipo !== 'tabique' && (
                   <span
                     className={`ml-1.5 rounded px-1 py-0.5 text-[10px] font-bold uppercase ${
@@ -419,6 +1063,9 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
 
       {/* Resumen técnico de la pared */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-200 bg-slate-50 px-4 py-1.5 text-xs text-slate-600">
+        <span className="font-bold text-slate-900">
+          {etiquetaParedCompleta(paredActiva, orientacionNorteGrados)}
+        </span>
         <span>
           Longitud: <strong className="text-slate-900">{wallLen} cm</strong>
         </span>
@@ -443,19 +1090,61 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
           />
           <span className="font-mono">{pared.colorHex}</span>
         </span>
-        {perfil.length > 1 && (
-          <span className="font-semibold text-indigo-700">
-            · Perfil con {perfil.length} tramos de altura
-          </span>
-        )}
+        <span className="hidden md:inline text-slate-400">
+          · Toca un elemento para mostrar tiradores de esquina
+        </span>
       </div>
 
       {/* Lienzo SVG frontal a escala */}
       <div className="flex-1 overflow-auto p-3 sm:p-5">
-        <div className="mx-auto flex h-full min-h-[340px] max-w-5xl items-center justify-center rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+        <div
+          ref={containerRef}
+          className="relative mx-auto flex h-full min-h-[340px] max-w-5xl items-center justify-center rounded-2xl border border-slate-200 bg-white p-3 shadow-sm"
+        >
+          {/* Etiqueta flotante en vivo desplazada hacia arriba para iPad */}
+          {tooltip && (
+            <div
+              className="pointer-events-none absolute z-30 -translate-x-1/2 -translate-y-full whitespace-nowrap rounded-xl bg-slate-900/95 px-3 py-1.5 text-xs font-bold text-white shadow-lg ring-1 ring-white/15"
+              style={{ left: tooltip.left, top: tooltip.top }}
+            >
+              {tooltip.modo === 'redimensionar' ? (
+                <>
+                  <span className="text-sky-300">
+                    {tooltip.anchoCm} × {tooltip.altoCm} cm
+                  </span>
+                  <span className="mx-1.5 text-slate-500">|</span>
+                  <span className="font-medium text-emerald-300">Izq: {tooltip.izqCm}</span>
+                  <span className="mx-1 text-slate-500">·</span>
+                  <span className="font-medium text-amber-300">Der: {tooltip.derCm}</span>
+                </>
+              ) : (
+                <>
+                  <span>
+                    Izq: <span className="text-emerald-300">{tooltip.izqCm} cm</span>
+                  </span>
+                  <span className="mx-1.5 text-slate-500">|</span>
+                  <span>
+                    Der: <span className="text-amber-300">{tooltip.derCm} cm</span>
+                  </span>
+                  {tooltip.alturaSueloCm !== undefined && (
+                    <>
+                      <span className="mx-1.5 text-slate-500">·</span>
+                      <span>
+                        Suelo: <span className="text-sky-300">{tooltip.alturaSueloCm} cm</span>
+                      </span>
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
           <svg
+            ref={svgRef}
             viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
+            style={{ touchAction: 'none' }}
             className="h-full max-h-[640px] w-full select-none"
+            onPointerDown={() => onSeleccionarElemento(null)}
           >
             <defs>
               <pattern id="alzadoGrid50" width="50" height="50" patternUnits="userSpaceOnUse">
@@ -468,7 +1157,15 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
                 patternUnits="userSpaceOnUse"
                 patternTransform="rotate(45)"
               >
-                <line x1="0" y1="0" x2="0" y2="14" stroke="#38bdf8" strokeWidth="2.5" opacity="0.35" />
+                <line
+                  x1="0"
+                  y1="0"
+                  x2="0"
+                  y2="14"
+                  stroke="#38bdf8"
+                  strokeWidth="2.5"
+                  opacity="0.35"
+                />
               </pattern>
             </defs>
 
@@ -479,9 +1176,8 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
               stroke="#1e293b"
               strokeWidth={3}
             />
-            <polygon points={polyPoints.join(' ')} fill="url(#alzadoGrid50)" />
+            <polygon points={polyPoints.join(' ')} fill="url(#alzadoGrid50)" pointerEvents="none" />
 
-            {/* Línea de referencia si el techo tiene tramos rebajados */}
             {perfil.some((t) => t.alturaCm !== habitacion.alturaTechoCm) && (
               <line
                 x1={0}
@@ -491,15 +1187,15 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
                 stroke="#6366f1"
                 strokeWidth={1.5}
                 strokeDasharray="6 5"
+                pointerEvents="none"
               />
             )}
 
-            {/* Etiquetas de altura de cada tramo del techo escalonado */}
             {perfil.map((tramo, idx) => {
               const yTecho = maxH - tramo.alturaCm;
               const cx = (tramo.inicioCm + tramo.finCm) / 2;
               return (
-                <g key={`tramo-${idx}`}>
+                <g key={`tramo-${idx}`} pointerEvents="none">
                   <line
                     x1={tramo.inicioCm}
                     y1={yTecho}
@@ -535,9 +1231,8 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
               );
             })}
 
-            {/* Indicación de pasos abiertos (pared abierta o parcial) */}
             {geom.abiertos.map((seg, i) => (
-              <g key={`open-${i}`}>
+              <g key={`open-${i}`} pointerEvents="none">
                 <rect
                   x={seg.inicioCm}
                   y={maxH - habitacion.alturaTechoCm}
@@ -562,114 +1257,271 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
               </g>
             ))}
 
-            {/* Elementos arquitectónicos anclados a esta pared */}
-            {elementos.map((el) => renderElementoAlzado(el, maxH))}
+            {/* Elementos arquitectónicos anclados a esta pared (seleccionables y arrastrables) */}
+            {elementos.map((el) => {
+              const sel = esSeleccionado('elemento', el.id);
+              const dragging = activoId === el.id;
+              return (
+                <g
+                  key={el.id}
+                  style={{ cursor: dragging ? 'grabbing' : 'grab' }}
+                  onPointerDown={(e) =>
+                    iniciarMovimiento(e, 'elemento', el.id, {
+                      posicionCm: el.posicionParedCm,
+                      alturaSueloCm: el.alturaSueloCm,
+                      anchoCm: el.anchoCm,
+                      altoCm: el.altoCm,
+                    })
+                  }
+                  onPointerMove={handleMoverPointerMove}
+                  onPointerUp={handleMoverPointerUp}
+                  onPointerCancel={handleMoverPointerUp}
+                >
+                  {renderElementoVisualAlzado(el, maxH, sel, dragging)}
+                </g>
+              );
+            })}
 
             {/* Puertas en esta pared */}
-            {puertas.map((p) => {
+            {puertas.map((p, idx) => {
               const yTop = maxH - p.altoCm;
+              const izq = redondearCm(p.posicionCm);
+              const der = redondearCm(Math.max(0, wallLen - p.posicionCm - p.anchoCm));
+              const excede = p.anchoCm > wallLen;
+              const sel = esSeleccionado('puerta', p.id);
+              const dragging = activoId === p.id;
+              const ap = resolverAperturaPuerta(p);
+              const yCota = Math.min(maxH - 22, yTop + 26 + (idx % 3) * 26);
               return (
                 <g key={p.id}>
-                  <rect
-                    x={p.posicionCm}
-                    y={yTop}
-                    width={p.anchoCm}
-                    height={p.altoCm}
-                    fill="#f8fafc"
-                    stroke="#334155"
-                    strokeWidth={2.5}
-                  />
-                  <rect
-                    x={p.posicionCm + 5}
-                    y={yTop + 5}
-                    width={Math.max(0, p.anchoCm - 10)}
-                    height={Math.max(0, p.altoCm - 5)}
-                    fill="#fefce8"
-                    stroke="#94a3b8"
-                    strokeWidth={1.4}
-                  />
-                  {p.apertura === 'corredera' ? (
-                    <line
-                      x1={p.posicionCm + p.anchoCm / 2}
-                      y1={yTop + 5}
-                      x2={p.posicionCm + p.anchoCm / 2}
-                      y2={maxH}
-                      stroke="#64748b"
-                      strokeWidth={2}
+                  <g
+                    style={{ cursor: dragging ? 'grabbing' : 'grab' }}
+                    onPointerDown={(e) =>
+                      iniciarMovimiento(e, 'puerta', p.id, {
+                        posicionCm: p.posicionCm,
+                        alturaSueloCm: 0,
+                        anchoCm: p.anchoCm,
+                        altoCm: p.altoCm,
+                      })
+                    }
+                    onPointerMove={handleMoverPointerMove}
+                    onPointerUp={handleMoverPointerUp}
+                    onPointerCancel={handleMoverPointerUp}
+                  >
+                    <rect
+                      x={p.posicionCm}
+                      y={yTop}
+                      width={p.anchoCm}
+                      height={p.altoCm}
+                      fill={dragging ? '#e0f2fe' : '#f8fafc'}
+                      stroke={excede ? '#dc2626' : sel ? '#0284c7' : '#334155'}
+                      strokeWidth={sel ? 3.5 : 2.5}
                     />
-                  ) : (
-                    <circle
-                      cx={p.posicionCm + p.anchoCm - 12}
-                      cy={maxH - 100}
-                      r={3.5}
+                    <rect
+                      x={p.posicionCm + 5}
+                      y={yTop + 5}
+                      width={Math.max(0, p.anchoCm - 10)}
+                      height={Math.max(0, p.altoCm - 5)}
+                      fill={excede ? '#fef2f2' : dragging ? '#f0f9ff' : '#fefce8'}
+                      stroke="#94a3b8"
+                      strokeWidth={1.4}
+                      pointerEvents="none"
+                    />
+                    {renderSimboloAperturaAlzado(
+                      p.posicionCm + 5,
+                      yTop + 5,
+                      Math.max(0, p.anchoCm - 10),
+                      Math.max(0, p.altoCm - 5),
+                      ap,
+                      false,
+                    )}
+                    <text
+                      x={p.posicionCm + p.anchoCm / 2}
+                      y={yTop + p.altoCm / 2 - 8}
+                      textAnchor="middle"
+                      fontSize={11}
+                      fontWeight={700}
+                      fill="#1e293b"
+                      pointerEvents="none"
+                    >
+                      Puerta · {p.anchoCm}×{p.altoCm}
+                    </text>
+                    <text
+                      x={p.posicionCm + p.anchoCm / 2}
+                      y={yTop + p.altoCm / 2 + 8}
+                      textAnchor="middle"
+                      fontSize={9.5}
                       fill="#475569"
-                    />
+                      pointerEvents="none"
+                    >
+                      {resumenAperturaTexto(ap)}
+                    </text>
+                  </g>
+
+                  {izq > 0 && (
+                    <g pointerEvents="none">
+                      <line
+                        x1={0}
+                        y1={yCota}
+                        x2={p.posicionCm}
+                        y2={yCota}
+                        stroke="#0f766e"
+                        strokeWidth={1.4}
+                        strokeDasharray="4 3"
+                      />
+                      <line x1={0} y1={yCota - 5} x2={0} y2={yCota + 5} stroke="#0f766e" strokeWidth={1.6} />
+                      <line
+                        x1={p.posicionCm}
+                        y1={yCota - 5}
+                        x2={p.posicionCm}
+                        y2={yCota + 5}
+                        stroke="#0f766e"
+                        strokeWidth={1.6}
+                      />
+                      <rect
+                        x={Math.max(2, p.posicionCm / 2 - 28)}
+                        y={yCota - 15}
+                        width={56}
+                        height={15}
+                        rx={4}
+                        fill="rgba(255,255,255,0.92)"
+                        stroke="#0f766e"
+                        strokeWidth={0.9}
+                      />
+                      <text
+                        x={Math.max(30, p.posicionCm / 2)}
+                        y={yCota - 7}
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                        fontSize={9}
+                        fontWeight={700}
+                        fill="#0f766e"
+                      >
+                        ← {izq} cm
+                      </text>
+                    </g>
                   )}
-                  <text
-                    x={p.posicionCm + p.anchoCm / 2}
-                    y={yTop + p.altoCm / 2 - 6}
-                    textAnchor="middle"
-                    fontSize={11.5}
-                    fontWeight={700}
-                    fill="#1e293b"
-                  >
-                    Puerta ({p.apertura})
-                  </text>
-                  <text
-                    x={p.posicionCm + p.anchoCm / 2}
-                    y={yTop + p.altoCm / 2 + 10}
-                    textAnchor="middle"
-                    fontSize={10.5}
-                    fill="#475569"
-                  >
-                    {p.anchoCm} × {p.altoCm} cm · x={p.posicionCm}
-                  </text>
+
+                  {der > 0 && (
+                    <g pointerEvents="none">
+                      <line
+                        x1={p.posicionCm + p.anchoCm}
+                        y1={yCota}
+                        x2={wallLen}
+                        y2={yCota}
+                        stroke="#b45309"
+                        strokeWidth={1.4}
+                        strokeDasharray="4 3"
+                      />
+                      <line
+                        x1={p.posicionCm + p.anchoCm}
+                        y1={yCota - 5}
+                        x2={p.posicionCm + p.anchoCm}
+                        y2={yCota + 5}
+                        stroke="#b45309"
+                        strokeWidth={1.6}
+                      />
+                      <line
+                        x1={wallLen}
+                        y1={yCota - 5}
+                        x2={wallLen}
+                        y2={yCota + 5}
+                        stroke="#b45309"
+                        strokeWidth={1.6}
+                      />
+                      <rect
+                        x={Math.min(wallLen - 58, p.posicionCm + p.anchoCm + der / 2 - 28)}
+                        y={yCota - 15}
+                        width={56}
+                        height={15}
+                        rx={4}
+                        fill="rgba(255,255,255,0.92)"
+                        stroke="#b45309"
+                        strokeWidth={0.9}
+                      />
+                      <text
+                        x={Math.min(wallLen - 30, p.posicionCm + p.anchoCm + der / 2)}
+                        y={yCota - 7}
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                        fontSize={9}
+                        fontWeight={700}
+                        fill="#b45309"
+                      >
+                        {der} cm →
+                      </text>
+                    </g>
+                  )}
                 </g>
               );
             })}
 
             {/* Ventanas en esta pared */}
-            {ventanas.map((v) => {
+            {ventanas.map((v, idx) => {
               const yTop = maxH - (v.alturaSueloCm + v.altoCm);
+              const izq = redondearCm(v.posicionCm);
+              const der = redondearCm(Math.max(0, wallLen - v.posicionCm - v.anchoCm));
+              const excede = v.anchoCm > wallLen;
+              const sel = esSeleccionado('ventana', v.id);
+              const dragging = activoId === v.id;
+              const ap = resolverAperturaVentana(v);
+              const yCota = yTop + v.altoCm / 2 + (idx % 2 === 0 ? -14 : 16);
               return (
                 <g key={v.id}>
-                  <rect
-                    x={v.posicionCm}
-                    y={yTop}
-                    width={v.anchoCm}
-                    height={v.altoCm}
-                    fill="#e0f2fe"
-                    stroke="#0284c7"
-                    strokeWidth={2.5}
-                  />
-                  <line
-                    x1={v.posicionCm + v.anchoCm / 2}
-                    y1={yTop}
-                    x2={v.posicionCm + v.anchoCm / 2}
-                    y2={yTop + v.altoCm}
-                    stroke="#0284c7"
-                    strokeWidth={1.6}
-                  />
-                  <text
-                    x={v.posicionCm + v.anchoCm / 2}
-                    y={yTop + v.altoCm / 2 - 5}
-                    textAnchor="middle"
-                    fontSize={11}
-                    fontWeight={700}
-                    fill="#0369a1"
+                  <g
+                    style={{ cursor: dragging ? 'grabbing' : 'grab' }}
+                    onPointerDown={(e) =>
+                      iniciarMovimiento(e, 'ventana', v.id, {
+                        posicionCm: v.posicionCm,
+                        alturaSueloCm: v.alturaSueloCm,
+                        anchoCm: v.anchoCm,
+                        altoCm: v.altoCm,
+                      })
+                    }
+                    onPointerMove={handleMoverPointerMove}
+                    onPointerUp={handleMoverPointerUp}
+                    onPointerCancel={handleMoverPointerUp}
                   >
-                    Ventana {v.anchoCm}×{v.altoCm}
-                  </text>
-                  <text
-                    x={v.posicionCm + v.anchoCm / 2}
-                    y={yTop + v.altoCm / 2 + 10}
-                    textAnchor="middle"
-                    fontSize={10}
-                    fill="#0369a1"
-                  >
-                    x={v.posicionCm} · suelo={v.alturaSueloCm} cm
-                  </text>
-                  {/* Cota de altura desde suelo */}
+                    <rect
+                      x={v.posicionCm}
+                      y={yTop}
+                      width={v.anchoCm}
+                      height={v.altoCm}
+                      fill={excede ? '#fef2f2' : dragging ? '#bae6fd' : '#e0f2fe'}
+                      stroke={excede ? '#dc2626' : sel ? '#0369a1' : '#0284c7'}
+                      strokeWidth={sel ? 3.5 : 2.5}
+                    />
+                    {renderSimboloAperturaAlzado(
+                      v.posicionCm + 3,
+                      yTop + 3,
+                      Math.max(0, v.anchoCm - 6),
+                      Math.max(0, v.altoCm - 6),
+                      ap,
+                      true,
+                    )}
+                    <text
+                      x={v.posicionCm + v.anchoCm / 2}
+                      y={yTop + v.altoCm / 2 - 7}
+                      textAnchor="middle"
+                      fontSize={10.5}
+                      fontWeight={700}
+                      fill="#0369a1"
+                      pointerEvents="none"
+                    >
+                      Ventana {v.anchoCm}×{v.altoCm}
+                    </text>
+                    <text
+                      x={v.posicionCm + v.anchoCm / 2}
+                      y={yTop + v.altoCm / 2 + 7}
+                      textAnchor="middle"
+                      fontSize={9}
+                      fill="#0369a1"
+                      pointerEvents="none"
+                    >
+                      {resumenAperturaTexto(ap)} · suelo={v.alturaSueloCm}
+                    </text>
+                  </g>
+
                   <line
                     x1={v.posicionCm + v.anchoCm / 2}
                     y1={yTop + v.altoCm}
@@ -678,173 +1530,404 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
                     stroke="#0284c7"
                     strokeWidth={1.2}
                     strokeDasharray="4 3"
+                    pointerEvents="none"
                   />
+
+                  {izq > 0 && (
+                    <g pointerEvents="none">
+                      <line
+                        x1={0}
+                        y1={yCota}
+                        x2={v.posicionCm}
+                        y2={yCota}
+                        stroke="#0f766e"
+                        strokeWidth={1.4}
+                        strokeDasharray="4 3"
+                      />
+                      <line x1={0} y1={yCota - 5} x2={0} y2={yCota + 5} stroke="#0f766e" strokeWidth={1.6} />
+                      <line
+                        x1={v.posicionCm}
+                        y1={yCota - 5}
+                        x2={v.posicionCm}
+                        y2={yCota + 5}
+                        stroke="#0f766e"
+                        strokeWidth={1.6}
+                      />
+                      <rect
+                        x={Math.max(2, v.posicionCm / 2 - 28)}
+                        y={yCota - 15}
+                        width={56}
+                        height={15}
+                        rx={4}
+                        fill="rgba(255,255,255,0.92)"
+                        stroke="#0f766e"
+                        strokeWidth={0.9}
+                      />
+                      <text
+                        x={Math.max(30, v.posicionCm / 2)}
+                        y={yCota - 7}
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                        fontSize={9}
+                        fontWeight={700}
+                        fill="#0f766e"
+                      >
+                        ← {izq} cm
+                      </text>
+                    </g>
+                  )}
+
+                  {der > 0 && (
+                    <g pointerEvents="none">
+                      <line
+                        x1={v.posicionCm + v.anchoCm}
+                        y1={yCota}
+                        x2={wallLen}
+                        y2={yCota}
+                        stroke="#b45309"
+                        strokeWidth={1.4}
+                        strokeDasharray="4 3"
+                      />
+                      <line
+                        x1={v.posicionCm + v.anchoCm}
+                        y1={yCota - 5}
+                        x2={v.posicionCm + v.anchoCm}
+                        y2={yCota + 5}
+                        stroke="#b45309"
+                        strokeWidth={1.6}
+                      />
+                      <line
+                        x1={wallLen}
+                        y1={yCota - 5}
+                        x2={wallLen}
+                        y2={yCota + 5}
+                        stroke="#b45309"
+                        strokeWidth={1.6}
+                      />
+                      <rect
+                        x={Math.min(wallLen - 58, v.posicionCm + v.anchoCm + der / 2 - 28)}
+                        y={yCota - 15}
+                        width={56}
+                        height={15}
+                        rx={4}
+                        fill="rgba(255,255,255,0.92)"
+                        stroke="#b45309"
+                        strokeWidth={0.9}
+                      />
+                      <text
+                        x={Math.min(wallLen - 30, v.posicionCm + v.anchoCm + der / 2)}
+                        y={yCota - 7}
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                        fontSize={9}
+                        fontWeight={700}
+                        fill="#b45309"
+                      >
+                        {der} cm →
+                      </text>
+                    </g>
+                  )}
                 </g>
               );
             })}
 
-            {/* Instalaciones eléctricas con icono + cotas desde esquina izquierda y desde suelo */}
+            {/* Instalaciones eléctricas (seleccionables, arrastrables y redimensionables) */}
             {instalaciones.map((inst) => {
-              const cx = inst.posicionCm;
-              const cy = maxH - inst.alturaSueloCm;
+              const tam = resolverTamanoInstalacion(inst);
+              const x = inst.posicionCm;
+              const yTop = maxH - (inst.alturaSueloCm + tam.altoCm);
+              const cx = x + tam.anchoCm / 2;
+              const cy = yTop + tam.altoCm / 2;
               const color = colorInstalacion(inst.tipo);
+              const sel = esSeleccionado('instalacion', inst.id);
+              const dragging = activoId === inst.id;
+
               return (
                 <g key={inst.id}>
-                  {/* Guías de cota a izquierda y al suelo */}
                   <line
                     x1={0}
                     y1={cy}
-                    x2={cx}
+                    x2={x}
                     y2={cy}
                     stroke={color}
                     strokeWidth={1.1}
                     strokeDasharray="3 3"
-                    opacity={0.7}
+                    opacity={0.65}
+                    pointerEvents="none"
                   />
                   <line
                     x1={cx}
-                    y1={cy}
+                    y1={yTop + tam.altoCm}
                     x2={cx}
                     y2={maxH}
                     stroke={color}
                     strokeWidth={1.1}
                     strokeDasharray="3 3"
-                    opacity={0.7}
+                    opacity={0.65}
+                    pointerEvents="none"
                   />
-                  {renderIconoInstalacion(inst, cx, cy, color)}
+
+                  <g
+                    style={{ cursor: dragging ? 'grabbing' : 'grab' }}
+                    onPointerDown={(e) =>
+                      iniciarMovimiento(e, 'instalacion', inst.id, {
+                        posicionCm: inst.posicionCm,
+                        alturaSueloCm: inst.alturaSueloCm,
+                        anchoCm: tam.anchoCm,
+                        altoCm: tam.altoCm,
+                      })
+                    }
+                    onPointerMove={handleMoverPointerMove}
+                    onPointerUp={handleMoverPointerUp}
+                    onPointerCancel={handleMoverPointerUp}
+                  >
+                    {/* Área táctil mínima cómoda para elementos pequeños */}
+                    <rect
+                      x={x - 6}
+                      y={yTop - 6}
+                      width={tam.anchoCm + 12}
+                      height={tam.altoCm + 12}
+                      fill="transparent"
+                    />
+                    <rect
+                      x={x}
+                      y={yTop}
+                      width={tam.anchoCm}
+                      height={tam.altoCm}
+                      rx={2.5}
+                      fill={sel ? 'rgba(255,255,255,0.95)' : 'rgba(255,255,255,0.75)'}
+                      stroke={sel ? '#0284c7' : color}
+                      strokeWidth={sel ? 2.4 : 1.3}
+                    />
+                    {renderIconoInstalacion(inst, cx, cy, color)}
+                  </g>
+
                   {inst.unidades > 1 && (
                     <text
-                      x={cx + 12}
-                      y={cy - 8}
-                      fontSize={9.5}
+                      x={x + tam.anchoCm + 4}
+                      y={yTop + 4}
+                      fontSize={9}
                       fontWeight={800}
                       fill={color}
+                      pointerEvents="none"
                     >
                       ×{inst.unidades}
                     </text>
                   )}
-                  {/* Etiqueta con distancia izquierda y altura suelo */}
-                  <rect
-                    x={cx - 42}
-                    y={cy - 26}
-                    width={84}
-                    height={15}
-                    rx={4}
-                    fill="rgba(255,255,255,0.92)"
-                    stroke={color}
-                    strokeWidth={0.8}
-                  />
-                  <text
-                    x={cx}
-                    y={cy - 18}
-                    textAnchor="middle"
-                    dominantBaseline="middle"
-                    fontSize={8.5}
-                    fontWeight={700}
-                    fill={color}
-                  >
-                    ←{inst.posicionCm} · ↑{inst.alturaSueloCm} cm
-                  </text>
-                  <title>
-                    {ETIQUETAS_INSTALACION[inst.tipo]} ({inst.unidades} ud.) — izq: {inst.posicionCm} cm,
-                    suelo: {inst.alturaSueloCm} cm {inst.notas ? `· ${inst.notas}` : ''}
-                  </title>
+
+                  <g pointerEvents="none">
+                    <rect
+                      x={cx - 44}
+                      y={yTop - 20}
+                      width={88}
+                      height={15}
+                      rx={4}
+                      fill="rgba(255,255,255,0.92)"
+                      stroke={color}
+                      strokeWidth={0.8}
+                    />
+                    <text
+                      x={cx}
+                      y={yTop - 12}
+                      textAnchor="middle"
+                      dominantBaseline="middle"
+                      fontSize={8.2}
+                      fontWeight={700}
+                      fill={color}
+                    >
+                      ←{inst.posicionCm} · ↑{inst.alturaSueloCm} cm
+                    </text>
+                  </g>
                 </g>
               );
             })}
 
-            {/* Línea de suelo (cota 0 cm) */}
-            <line x1={-16} y1={maxH} x2={wallLen + 16} y2={maxH} stroke="#0f172a" strokeWidth={4} />
-            <text x={-20} y={maxH + 4} textAnchor="end" fontSize={10} fontWeight={700} fill="#475569">
-              0 cm
-            </text>
-
-            {/* Cota horizontal inferior (longitud de pared) */}
-            <line x1={0} y1={maxH + 26} x2={wallLen} y2={maxH + 26} stroke="#0284c7" strokeWidth={2} />
-            <line x1={0} y1={maxH + 14} x2={0} y2={maxH + 34} stroke="#0284c7" strokeWidth={1.6} />
-            <line
-              x1={wallLen}
-              y1={maxH + 14}
-              x2={wallLen}
-              y2={maxH + 34}
-              stroke="#0284c7"
-              strokeWidth={1.6}
-            />
-            <rect
-              x={wallLen / 2 - 42}
-              y={maxH + 15}
-              width={84}
-              height={22}
-              rx={6}
-              fill="#0284c7"
-            />
-            <text
-              x={wallLen / 2}
-              y={maxH + 26.5}
-              textAnchor="middle"
-              dominantBaseline="middle"
-              fontSize={12}
-              fontWeight={700}
-              fill="#ffffff"
-            >
-              {wallLen} cm
-            </text>
-
-            {/* Cota vertical izquierda (altura principal) */}
-            <line
-              x1={-34}
-              y1={maxH - habitacion.alturaTechoCm}
-              x2={-34}
-              y2={maxH}
-              stroke="#0284c7"
-              strokeWidth={2}
-            />
-            <line
-              x1={-44}
-              y1={maxH - habitacion.alturaTechoCm}
-              x2={-22}
-              y2={maxH - habitacion.alturaTechoCm}
-              stroke="#0284c7"
-              strokeWidth={1.6}
-            />
-            <line x1={-44} y1={maxH} x2={-22} y2={maxH} stroke="#0284c7" strokeWidth={1.6} />
-            <g transform={`translate(-34, ${maxH - habitacion.alturaTechoCm / 2}) rotate(-90)`}>
-              <rect x={-36} y={-11} width={72} height={22} rx={6} fill="#0284c7" />
+            {/* Línea de suelo (cota 0 cm) e indicadores de borde izquierdo/derecho mirando desde dentro */}
+            <g pointerEvents="none">
+              <line x1={-16} y1={maxH} x2={wallLen + 16} y2={maxH} stroke="#0f172a" strokeWidth={4} />
+              <text
+                x={-20}
+                y={maxH + 4}
+                textAnchor="end"
+                fontSize={10}
+                fontWeight={700}
+                fill="#475569"
+              >
+                0 cm
+              </text>
               <text
                 x={0}
-                y={0.5}
+                y={maxH + 54}
+                textAnchor="start"
+                fontSize={9.5}
+                fontWeight={700}
+                fill="#0f766e"
+              >
+                ← Izq. interior (0 cm)
+              </text>
+              <text
+                x={wallLen}
+                y={maxH + 54}
+                textAnchor="end"
+                fontSize={9.5}
+                fontWeight={700}
+                fill="#b45309"
+              >
+                Der. interior ({wallLen} cm) →
+              </text>
+
+              {/* Cota horizontal inferior */}
+              <line x1={0} y1={maxH + 26} x2={wallLen} y2={maxH + 26} stroke="#0284c7" strokeWidth={2} />
+              <line x1={0} y1={maxH + 14} x2={0} y2={maxH + 34} stroke="#0284c7" strokeWidth={1.6} />
+              <line
+                x1={wallLen}
+                y1={maxH + 14}
+                x2={wallLen}
+                y2={maxH + 34}
+                stroke="#0284c7"
+                strokeWidth={1.6}
+              />
+              <rect
+                x={wallLen / 2 - 42}
+                y={maxH + 15}
+                width={84}
+                height={22}
+                rx={6}
+                fill="#0284c7"
+              />
+              <text
+                x={wallLen / 2}
+                y={maxH + 26.5}
                 textAnchor="middle"
                 dominantBaseline="middle"
-                fontSize={11.5}
+                fontSize={12}
                 fontWeight={700}
                 fill="#ffffff"
               >
-                {habitacion.alturaTechoCm} cm
+                {wallLen} cm
               </text>
+
+              {/* Cota vertical izquierda */}
+              <line
+                x1={-34}
+                y1={maxH - habitacion.alturaTechoCm}
+                x2={-34}
+                y2={maxH}
+                stroke="#0284c7"
+                strokeWidth={2}
+              />
+              <line
+                x1={-44}
+                y1={maxH - habitacion.alturaTechoCm}
+                x2={-22}
+                y2={maxH - habitacion.alturaTechoCm}
+                stroke="#0284c7"
+                strokeWidth={1.6}
+              />
+              <line x1={-44} y1={maxH} x2={-22} y2={maxH} stroke="#0284c7" strokeWidth={1.6} />
+              <g transform={`translate(-34, ${maxH - habitacion.alturaTechoCm / 2}) rotate(-90)`}>
+                <rect x={-36} y={-11} width={72} height={22} rx={6} fill="#0284c7" />
+                <text
+                  x={0}
+                  y={0.5}
+                  textAnchor="middle"
+                  dominantBaseline="middle"
+                  fontSize={11.5}
+                  fontWeight={700}
+                  fill="#ffffff"
+                >
+                  {habitacion.alturaTechoCm} cm
+                </text>
+              </g>
             </g>
+
+            {/* CAPA SUPERIOR ABSOLUTA: Tiradores de esquina ÚNICAMENTE en el elemento seleccionado */}
+            {tiradoresActivos && (() => {
+              const { rect, esquinas, tipo, id, minW, minH, fijarSuelo } = tiradoresActivos;
+              const xL = rect.posicionCm;
+              const xR = rect.posicionCm + rect.anchoCm;
+              const yT = maxH - (rect.alturaSueloCm + rect.altoCm);
+              const yB = maxH - rect.alturaSueloCm;
+
+              const coordsEsquina: Record<EsquinaResize, { cx: number; cy: number; cursor: string }> = {
+                NO: { cx: xL, cy: yT, cursor: 'nwse-resize' },
+                NE: { cx: xR, cy: yT, cursor: 'nesw-resize' },
+                SO: { cx: xL, cy: yB, cursor: 'nesw-resize' },
+                SE: { cx: xR, cy: yB, cursor: 'nwse-resize' },
+              };
+
+              return (
+                <g>
+                  <rect
+                    x={xL}
+                    y={yT}
+                    width={rect.anchoCm}
+                    height={rect.altoCm}
+                    fill="none"
+                    stroke="#0284c7"
+                    strokeWidth={2}
+                    strokeDasharray="5 3"
+                    pointerEvents="none"
+                  />
+                  {esquinas.map((esq) => {
+                    const { cx, cy, cursor } = coordsEsquina[esq];
+                    return (
+                      <g
+                        key={`handle-${esq}`}
+                        style={{ cursor }}
+                        onPointerDown={(e) =>
+                          iniciarResize(e, tipo, id, esq, rect, minW, minH, fijarSuelo)
+                        }
+                        onPointerMove={handleResizePointerMove}
+                        onPointerUp={handleResizePointerUp}
+                        onPointerCancel={handleResizePointerUp}
+                      >
+                        {/* Área táctil invisible amplia para dedo en iPad */}
+                        <circle cx={cx} cy={cy} r={hitR} fill="transparent" />
+                        {/* Tirador visual limpio */}
+                        <rect
+                          x={cx - handleR}
+                          y={cy - handleR}
+                          width={handleR * 2}
+                          height={handleR * 2}
+                          rx={2}
+                          fill="#ffffff"
+                          stroke="#0284c7"
+                          strokeWidth={2.2}
+                          pointerEvents="none"
+                        />
+                      </g>
+                    );
+                  })}
+                </g>
+              );
+            })()}
           </svg>
         </div>
       </div>
 
-      {/* Pie informativo con instalaciones en esta pared o en techo */}
       {(instalaciones.length > 0 || instalacionesTecho.length > 0) && (
         <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 bg-white px-4 py-2 text-xs text-slate-600">
-          {instalaciones.map((inst) => (
-            <span
-              key={inst.id}
-              className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1"
-            >
+          {instalaciones.map((inst) => {
+            const tam = resolverTamanoInstalacion(inst);
+            return (
               <span
-                className="h-2.5 w-2.5 rounded-full"
-                style={{ backgroundColor: colorInstalacion(inst.tipo) }}
-              />
-              <strong className="text-slate-800">{ETIQUETAS_INSTALACION[inst.tipo]}</strong>
-              {inst.unidades > 1 && <span>×{inst.unidades}</span>}
-              <span>
-                (izq. {inst.posicionCm} cm · suelo {inst.alturaSueloCm} cm)
+                key={inst.id}
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1"
+              >
+                <span
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{ backgroundColor: colorInstalacion(inst.tipo) }}
+                />
+                <strong className="text-slate-800">{ETIQUETAS_INSTALACION[inst.tipo]}</strong>
+                {inst.unidades > 1 && <span>×{inst.unidades}</span>}
+                <span>
+                  ({tam.anchoCm}×{tam.altoCm} cm · izq. {inst.posicionCm} · suelo{' '}
+                  {inst.alturaSueloCm})
+                </span>
               </span>
-            </span>
-          ))}
+            );
+          })}
           {instalacionesTecho.length > 0 && (
             <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 font-medium text-amber-800">
               + {instalacionesTecho.length} punto(s) en techo

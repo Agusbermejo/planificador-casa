@@ -35,6 +35,8 @@ Toda la aplicación se alimenta de un **único modelo de datos JSON**. Cualquier
 
 Todos los elementos editables almacenan sus dimensiones y su posición en **centímetros (`cm`)**:
 
+- **Proyecto (nivel raíz):**
+  - `orientacionNorteGrados` (`number` opcional, de `0` a `359`, por defecto `0`): ángulo del Norte real sobre la Planta 2D (`0°` = arriba, `90°` = derecha, `180°` = abajo, `270°` = izquierda). Permite rotar la brújula y traducir en la interfaz las 4 claves internas de pared (`norte`, `este`, `sur`, `oeste`) a su rumbo cardinal real en 8 direcciones (`Norte`, `Noreste`, `Este`, `Sureste`, `Sur`, `Suroeste`, `Oeste`, `Noroeste`) mediante `(anguloParedPantalla - orientacionNorteGrados + 360) % 360`, sin alterar nunca las claves internas del JSON.
 - **Habitaciones:**
   - Nombre editable.
   - Ancho y largo.
@@ -47,10 +49,16 @@ Todos los elementos editables almacenan sus dimensiones y su posición en **cent
     - `tipo`: `"tabique" | "abierta" | "parcial"`.
     - `tramoAbiertoCm` (`number`, obligatorio cuando `tipo === "parcial"`): longitud en centímetros sin tabique, para no dibujar ni sumar superficie de muros inexistentes en pasos abiertos.
 - **Puertas y ventanas:**
-  - Posición en pared, ancho, alto, altura desde el suelo y tipo/sentido de apertura.
+  - Posición en pared (`posicionCm`, medida desde el borde izquierdo mirando la pared de frente desde el interior), ancho, alto, altura desde el suelo (ventanas) y configuración detallada de apertura (retrocompatible con el campo histórico `apertura` en puertas):
+    - `tipoApertura`: `"hoja" | "doble_hoja" | "corredera" | "fija"` (`"fija"` solo en ventanas).
+    - `sentidoApertura`: `"interior" | "exterior"` (para `"hoja"` y `"doble_hoja"`).
+    - `ladoBisagra`: `"izquierda" | "derecha"` (para `"hoja"` simple, mirando la pared de frente desde el interior de la habitación).
+    - `deslizamientoCorredera`: `"izquierda" | "derecha" | "doble"` (para `"corredera"`).
 - **Instalaciones eléctricas:**
   - Enchufes, interruptores, puntos de luz, tomas de TV/red y termostatos.
-  - Cada elemento registra pared, distancia desde esquina y altura desde el suelo.
+  - Cada elemento registra pared, distancia desde esquina izquierda (`posicionCm`), altura desde el suelo (`alturaSueloCm`), `unidades`, `notas` y dimensiones opcionales `anchoCm` y `altoCm` (retrocompatibles: si faltan, se calculan automáticamente a partir de `unidades` y `tipo`, por ejemplo `Math.max(1, unidades || 1) * 8 × 8 cm` o `10 × 10 cm` en termostato/punto de luz).
+- **Edición interactiva directa en 2D y Alzado:**
+  - Puertas, ventanas, instalaciones eléctricas y elementos arquitectónicos pueden seleccionarse explícitamente sobre el plano 2D o el alzado para moverlos o redimensionarlos arrastrando desde sus tiradores de esquina/extremo (con esquina opuesta fija, redondeo a 1 cm entero, límites de muro/techo y áreas táctiles amplias para iPad/iPhone).
 - **Elementos arquitectónicos:**
   - Pilares, mochetas, vigas, armarios empotrados, radiadores, unidades de aire acondicionado, bajantes o huecos de escalera.
 - **Muebles y decoración paramétricos:**

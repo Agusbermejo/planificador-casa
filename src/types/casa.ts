@@ -16,6 +16,12 @@ export type TipoPared = 'tabique' | 'abierta' | 'parcial';
 
 export type TipoApertura = 'interior' | 'exterior' | 'corredera';
 
+export type TipoAperturaPuerta = 'hoja' | 'doble_hoja' | 'corredera';
+export type TipoAperturaVentana = 'hoja' | 'doble_hoja' | 'corredera' | 'fija';
+export type SentidoApertura = 'interior' | 'exterior';
+export type LadoBisagra = 'izquierda' | 'derecha';
+export type DeslizamientoCorredera = 'izquierda' | 'derecha' | 'doble';
+
 export type TipoInstalacion =
   | 'enchufe'
   | 'interruptor'
@@ -70,6 +76,10 @@ export interface Puerta {
   anchoCm: number;
   altoCm: number;
   apertura: TipoApertura;
+  tipoApertura?: TipoAperturaPuerta;
+  sentidoApertura?: SentidoApertura;
+  ladoBisagra?: LadoBisagra;
+  deslizamientoCorredera?: DeslizamientoCorredera;
   medidaConfirmada: boolean;
 }
 
@@ -80,7 +90,87 @@ export interface Ventana {
   anchoCm: number;
   altoCm: number;
   alturaSueloCm: number;
+  tipoApertura?: TipoAperturaVentana;
+  sentidoApertura?: SentidoApertura;
+  ladoBisagra?: LadoBisagra;
+  deslizamientoCorredera?: DeslizamientoCorredera;
   medidaConfirmada: boolean;
+}
+
+export interface AperturaPuertaResuelta {
+  tipoApertura: TipoAperturaPuerta;
+  sentidoApertura: SentidoApertura;
+  ladoBisagra: LadoBisagra;
+  deslizamientoCorredera: DeslizamientoCorredera;
+}
+
+export interface AperturaVentanaResuelta {
+  tipoApertura: TipoAperturaVentana;
+  sentidoApertura: SentidoApertura;
+  ladoBisagra: LadoBisagra;
+  deslizamientoCorredera: DeslizamientoCorredera;
+}
+
+/**
+ * Resuelve de forma retrocompatible la apertura de una puerta aunque solo tenga el campo
+ * histórico `apertura: "interior" | "exterior" | "corredera"`.
+ */
+export function resolverAperturaPuerta(p: Puerta): AperturaPuertaResuelta {
+  const tipoApertura: TipoAperturaPuerta =
+    p.tipoApertura === 'hoja' || p.tipoApertura === 'doble_hoja' || p.tipoApertura === 'corredera'
+      ? p.tipoApertura
+      : p.apertura === 'corredera'
+        ? 'corredera'
+        : 'hoja';
+
+  const sentidoApertura: SentidoApertura =
+    p.sentidoApertura === 'interior' || p.sentidoApertura === 'exterior'
+      ? p.sentidoApertura
+      : p.apertura === 'exterior'
+        ? 'exterior'
+        : 'interior';
+
+  const ladoBisagra: LadoBisagra =
+    p.ladoBisagra === 'izquierda' || p.ladoBisagra === 'derecha' ? p.ladoBisagra : 'izquierda';
+
+  const deslizamientoCorredera: DeslizamientoCorredera =
+    p.deslizamientoCorredera === 'izquierda' ||
+    p.deslizamientoCorredera === 'derecha' ||
+    p.deslizamientoCorredera === 'doble'
+      ? p.deslizamientoCorredera
+      : 'doble';
+
+  return { tipoApertura, sentidoApertura, ladoBisagra, deslizamientoCorredera };
+}
+
+/**
+ * Resuelve de forma retrocompatible la apertura de una ventana aunque no tenga los nuevos campos.
+ */
+export function resolverAperturaVentana(v: Ventana): AperturaVentanaResuelta {
+  const tipoApertura: TipoAperturaVentana =
+    v.tipoApertura === 'hoja' ||
+    v.tipoApertura === 'doble_hoja' ||
+    v.tipoApertura === 'corredera' ||
+    v.tipoApertura === 'fija'
+      ? v.tipoApertura
+      : 'fija';
+
+  const sentidoApertura: SentidoApertura =
+    v.sentidoApertura === 'interior' || v.sentidoApertura === 'exterior'
+      ? v.sentidoApertura
+      : 'interior';
+
+  const ladoBisagra: LadoBisagra =
+    v.ladoBisagra === 'izquierda' || v.ladoBisagra === 'derecha' ? v.ladoBisagra : 'izquierda';
+
+  const deslizamientoCorredera: DeslizamientoCorredera =
+    v.deslizamientoCorredera === 'izquierda' ||
+    v.deslizamientoCorredera === 'derecha' ||
+    v.deslizamientoCorredera === 'doble'
+      ? v.deslizamientoCorredera
+      : 'doble';
+
+  return { tipoApertura, sentidoApertura, ladoBisagra, deslizamientoCorredera };
 }
 
 export interface InstalacionElectrica {
@@ -90,7 +180,39 @@ export interface InstalacionElectrica {
   posicionCm: number;
   alturaSueloCm: number;
   unidades: number;
+  anchoCm?: number;
+  altoCm?: number;
   notas: string;
+}
+
+export type TipoElementoSeleccionado = 'puerta' | 'ventana' | 'instalacion' | 'elemento';
+
+export interface ElementoSeleccionado {
+  habitacionId: string;
+  tipo: TipoElementoSeleccionado;
+  id: string;
+}
+
+/**
+ * Devuelve el tamaño en cm de una instalación eléctrica de forma retrocompatible
+ * cuando el JSON no especifica anchoCm o altoCm.
+ */
+export function resolverTamanoInstalacion(inst: InstalacionElectrica): {
+  anchoCm: number;
+  altoCm: number;
+} {
+  const esCuadrado10 = inst.tipo === 'termostato' || inst.tipo === 'punto_luz';
+  const defAncho = esCuadrado10 ? 10 : Math.max(1, inst.unidades || 1) * 8;
+  const defAlto = esCuadrado10 ? 10 : 8;
+  const anchoCm =
+    typeof inst.anchoCm === 'number' && Number.isFinite(inst.anchoCm) && inst.anchoCm > 0
+      ? inst.anchoCm
+      : defAncho;
+  const altoCm =
+    typeof inst.altoCm === 'number' && Number.isFinite(inst.altoCm) && inst.altoCm > 0
+      ? inst.altoCm
+      : defAlto;
+  return { anchoCm, altoCm };
 }
 
 export interface ElementoArquitectonico {
@@ -158,6 +280,7 @@ export interface Planta {
 export interface ProyectoCasa {
   version: number;
   nombreProyecto: string;
+  orientacionNorteGrados?: number;
   plantas: Planta[];
 }
 
@@ -296,10 +419,17 @@ export function normalizarProyectoCasa(raw: unknown): ProyectoCasa {
 
   plantas.sort((a, b) => a.orden - b.orden);
 
-  return {
+  const proyecto: ProyectoCasa = {
     version: asNum(obj.version, 1),
     nombreProyecto:
       typeof obj.nombreProyecto === 'string' && obj.nombreProyecto ? obj.nombreProyecto : 'Mi Casa',
     plantas,
   };
+
+  if (obj.orientacionNorteGrados !== undefined && obj.orientacionNorteGrados !== null) {
+    const rawDeg = asNum(obj.orientacionNorteGrados, 0);
+    proyecto.orientacionNorteGrados = ((Math.round(rawDeg) % 360) + 360) % 360;
+  }
+
+  return proyecto;
 }

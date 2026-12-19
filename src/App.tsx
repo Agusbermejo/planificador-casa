@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   DireccionPared,
+  ElementoSeleccionado,
   Habitacion,
   ProyectoCasa,
   VistaActiva,
@@ -13,6 +14,7 @@ import {
   exportarProyectoJson,
   guardarProyectoLocal,
 } from './utils/storage';
+import { normalizarGrados } from './utils/orientacion';
 import { EmptyState } from './components/EmptyState';
 import { TopBar } from './components/TopBar';
 import { BottomNav } from './components/BottomNav';
@@ -31,15 +33,19 @@ export default function App() {
   const [editorMovilAbierto, setEditorMovilAbierto] = useState(false);
   const [errorImportacion, setErrorImportacion] = useState<string | null>(null);
   const [avisoToast, setAvisoToast] = useState<string | null>(null);
+  const [arrastreEnCurso, setArrastreEnCurso] = useState(false);
+  const [elementoSeleccionado, setElementoSeleccionado] = useState<ElementoSeleccionado | null>(
+    null,
+  );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Persistir automáticamente en localStorage ante cualquier cambio
+  // Persistir automáticamente en localStorage (se pausa durante el arrastre y guarda al soltar)
   useEffect(() => {
-    if (proyecto) {
+    if (proyecto && !arrastreEnCurso) {
       guardarProyectoLocal(proyecto);
     }
-  }, [proyecto]);
+  }, [proyecto, arrastreEnCurso]);
 
   // Asegurar planta activa y habitación seleccionada coherentes
   const plantaActiva = useMemo(() => {
@@ -121,6 +127,27 @@ export default function App() {
     mostrarToast('Archivo casa.json exportado.');
   };
 
+  const handleCambiarOrientacion = (grados: number) => {
+    if (!proyecto) return;
+    setProyecto({
+      ...proyecto,
+      orientacionNorteGrados: normalizarGrados(grados),
+    });
+  };
+
+  const handleSeleccionarHabitacion = (id: string) => {
+    setHabitacionSeleccionadaId(id);
+    setElementoSeleccionado((prev) => (prev && prev.habitacionId === id ? prev : null));
+  };
+
+  const handleInicioInteraccion = () => {
+    setArrastreEnCurso(true);
+  };
+
+  const handleFinInteraccion = () => {
+    setArrastreEnCurso(false);
+  };
+
   const handleActualizarHabitacion = (habActualizada: Habitacion) => {
     if (!proyecto || !plantaActiva) return;
     setProyecto({
@@ -197,6 +224,7 @@ export default function App() {
   }
 
   const mostrarPanelEditor = vistaActiva === 'planta2d' || vistaActiva === 'alzado';
+  const orientacionNorteGrados = normalizarGrados(proyecto.orientacionNorteGrados ?? 0);
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-slate-50">
@@ -210,6 +238,7 @@ export default function App() {
           setPlantaActivaId(id);
           const pl = proyecto.plantas.find((p) => p.id === id);
           setHabitacionSeleccionadaId(pl?.habitaciones[0]?.id ?? null);
+          setElementoSeleccionado(null);
         }}
         vistaActiva={vistaActiva}
         onCambiarVista={(v) => {
@@ -237,7 +266,13 @@ export default function App() {
             <RoomEditorPanel
               planta={plantaActiva}
               habitacion={habitacionSeleccionada}
-              onSeleccionarHabitacion={setHabitacionSeleccionadaId}
+              paredActiva={paredActiva}
+              onCambiarPared={setParedActiva}
+              vistaActiva={vistaActiva}
+              orientacionNorteGrados={orientacionNorteGrados}
+              elementoSeleccionado={elementoSeleccionado}
+              onSeleccionarElemento={setElementoSeleccionado}
+              onSeleccionarHabitacion={handleSeleccionarHabitacion}
               onActualizarHabitacion={handleActualizarHabitacion}
               onAnadirHabitacion={handleAnadirHabitacion}
               onEliminarHabitacion={handleEliminarHabitacion}
@@ -256,7 +291,13 @@ export default function App() {
               <RoomEditorPanel
                 planta={plantaActiva}
                 habitacion={habitacionSeleccionada}
-                onSeleccionarHabitacion={setHabitacionSeleccionadaId}
+                paredActiva={paredActiva}
+                onCambiarPared={setParedActiva}
+                vistaActiva={vistaActiva}
+                orientacionNorteGrados={orientacionNorteGrados}
+                elementoSeleccionado={elementoSeleccionado}
+                onSeleccionarElemento={setElementoSeleccionado}
+                onSeleccionarHabitacion={handleSeleccionarHabitacion}
                 onActualizarHabitacion={handleActualizarHabitacion}
                 onAnadirHabitacion={handleAnadirHabitacion}
                 onEliminarHabitacion={handleEliminarHabitacion}
@@ -272,7 +313,14 @@ export default function App() {
             <Planta2DView
               planta={plantaActiva}
               habitacionSeleccionadaId={habitacionSeleccionada?.id ?? null}
-              onSeleccionarHabitacion={setHabitacionSeleccionadaId}
+              onSeleccionarHabitacion={handleSeleccionarHabitacion}
+              onActualizarHabitacion={handleActualizarHabitacion}
+              orientacionNorteGrados={orientacionNorteGrados}
+              onCambiarOrientacion={handleCambiarOrientacion}
+              elementoSeleccionado={elementoSeleccionado}
+              onSeleccionarElemento={setElementoSeleccionado}
+              onInicioInteraccion={handleInicioInteraccion}
+              onFinInteraccion={handleFinInteraccion}
             />
           )}
           {vistaActiva === 'alzado' && (
@@ -281,7 +329,13 @@ export default function App() {
               habitacion={habitacionSeleccionada}
               paredActiva={paredActiva}
               onCambiarPared={setParedActiva}
-              onSeleccionarHabitacion={setHabitacionSeleccionadaId}
+              onSeleccionarHabitacion={handleSeleccionarHabitacion}
+              onActualizarHabitacion={handleActualizarHabitacion}
+              orientacionNorteGrados={orientacionNorteGrados}
+              elementoSeleccionado={elementoSeleccionado}
+              onSeleccionarElemento={setElementoSeleccionado}
+              onInicioInteraccion={handleInicioInteraccion}
+              onFinInteraccion={handleFinInteraccion}
             />
           )}
           {vistaActiva === 'superficies' && (
