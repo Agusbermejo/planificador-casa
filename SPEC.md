@@ -39,15 +39,17 @@ Todos los elementos editables almacenan sus dimensiones y su posición en **cent
   - `orientacionNorteGrados` (`number` opcional, de `0` a `359`, por defecto `0`): ángulo del Norte real sobre la Planta 2D (`0°` = arriba, `90°` = derecha, `180°` = abajo, `270°` = izquierda). Permite rotar la brújula y traducir en la interfaz las 4 claves internas de pared (`norte`, `este`, `sur`, `oeste`) a su rumbo cardinal real en 8 direcciones (`Norte`, `Noreste`, `Este`, `Sureste`, `Sur`, `Suroeste`, `Oeste`, `Noroeste`) mediante `(anguloParedPantalla - orientacionNorteGrados + 360) % 360`, sin alterar nunca las claves internas del JSON.
 - **Habitaciones:**
   - Nombre editable.
-  - Ancho y largo.
+  - Ancho y largo totales (`anchoCm`, `largoCm`).
+  - Forma opcional `forma`: `"rectangular" | "L"` (por defecto `"rectangular"` para retrocompatibilidad total). Cuando `forma === "L"`, incluye `recorte`: `{ esquina: "NO" | "NE" | "SO" | "SE", anchoCm: number, largoCm: number }`, generando un polígono continuo de 6 vértices y 6 paredes perimetrales ordenadas en sentido horario sin ninguna línea divisoria interna.
   - Indicador `esExterior` (`boolean`) para distinguir espacios exteriores (patio, terraza, etc.) de estancias interiores.
-  - Campo opcional `grupoHabitacion` (`string`) para unir subzonas rectangulares de una misma habitación en forma de L en el cálculo de superficies.
+  - Campo opcional `grupoHabitacion` (`string`) mantenido por retrocompatibilidad con archivos JSON que agrupen subzonas.
   - Altura principal de techo individual por habitación.
   - Zonas de techo a distinta altura dentro de la misma habitación (`zonasTecho`: falsos techos / desniveles).
   - Color por pared individual, suelo y techo.
-  - En cada pared (`norte`, `sur`, `este`, `oeste`):
+  - En cada pared del perímetro (`norte`, `sur`, `este`, `oeste`, y además `recorte_h` y `recorte_v` en habitaciones con `forma === "L"`):
     - `tipo`: `"tabique" | "abierta" | "parcial"`.
     - `tramoAbiertoCm` (`number`, obligatorio cuando `tipo === "parcial"`): longitud en centímetros sin tabique, para no dibujar ni sumar superficie de muros inexistentes en pasos abiertos.
+    - Convención única en las 4 o 6 paredes: `posicionCm = 0` es siempre el extremo izquierdo mirando esa pared de frente desde el interior de la habitación.
 - **Puertas y ventanas:**
   - Posición en pared (`posicionCm`, medida desde el borde izquierdo mirando la pared de frente desde el interior), ancho, alto, altura desde el suelo (ventanas) y configuración detallada de apertura (retrocompatible con el campo histórico `apertura` en puertas):
     - `tipoApertura`: `"hoja" | "doble_hoja" | "corredera" | "fija"` (`"fija"` solo en ventanas).

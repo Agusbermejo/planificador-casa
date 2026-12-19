@@ -10,7 +10,19 @@ export type TipoHabitacion =
 
 export type DireccionPared = 'norte' | 'sur' | 'este' | 'oeste';
 
-export type ParedInstalacion = DireccionPared | 'techo';
+export type IdPared = DireccionPared | 'recorte_h' | 'recorte_v';
+
+export type ParedInstalacion = IdPared | 'techo';
+
+export type FormaHabitacion = 'rectangular' | 'L';
+
+export type EsquinaRecorte = 'NO' | 'NE' | 'SO' | 'SE';
+
+export interface RecorteHabitacionL {
+  esquina: EsquinaRecorte;
+  anchoCm: number;
+  largoCm: number;
+}
 
 export type TipoPared = 'tabique' | 'abierta' | 'parcial';
 
@@ -55,6 +67,18 @@ export interface ParedesHabitacion {
   sur: Pared;
   este: Pared;
   oeste: Pared;
+  recorte_h?: Pared;
+  recorte_v?: Pared;
+}
+
+export function obtenerParedSegura(hab: Habitacion, idPared: IdPared): Pared {
+  return (
+    hab.paredes[idPared] ?? {
+      tipo: 'tabique',
+      colorHex: '#F5F5F0',
+      notas: '',
+    }
+  );
 }
 
 export interface ZonaTecho {
@@ -71,7 +95,7 @@ export interface ZonaTecho {
 
 export interface Puerta {
   id: string;
-  pared: DireccionPared;
+  pared: IdPared;
   posicionCm: number;
   anchoCm: number;
   altoCm: number;
@@ -85,7 +109,7 @@ export interface Puerta {
 
 export interface Ventana {
   id: string;
-  pared: DireccionPared;
+  pared: IdPared;
   posicionCm: number;
   anchoCm: number;
   altoCm: number;
@@ -193,6 +217,29 @@ export interface ElementoSeleccionado {
   id: string;
 }
 
+export type CampoMedidaHabitacion =
+  | 'anchoCm'
+  | 'largoCm'
+  | 'recorteAnchoCm'
+  | 'recorteLargoCm'
+  | 'tramoRestanteH'
+  | 'tramoRestanteV';
+
+export interface SolicitudFocoCampo {
+  habitacionId: string;
+  campo: CampoMedidaHabitacion;
+  ts: number;
+}
+
+export const ETIQUETAS_CAMPO_MEDIDA: Record<CampoMedidaHabitacion, string> = {
+  anchoCm: 'Ancho (E–O)',
+  largoCm: 'Largo (N–S)',
+  recorteAnchoCm: 'Ancho recorte',
+  recorteLargoCm: 'Largo recorte',
+  tramoRestanteH: 'Tramo H restante',
+  tramoRestanteV: 'Tramo V restante',
+};
+
 /**
  * Devuelve el tamaño en cm de una instalación eléctrica de forma retrocompatible
  * cuando el JSON no especifica anchoCm o altoCm.
@@ -220,7 +267,7 @@ export interface ElementoArquitectonico {
   nombre: string;
   tipo: TipoElementoArquitectonico;
   anclaje: AnclajeElemento;
-  pared: DireccionPared | null;
+  pared: IdPared | null;
   x: number;
   y: number;
   posicionParedCm: number;
@@ -248,6 +295,8 @@ export interface Habitacion {
   id: string;
   nombre: string;
   tipo: TipoHabitacion;
+  forma?: FormaHabitacion;
+  recorte?: RecorteHabitacionL;
   esExterior: boolean;
   grupoHabitacion?: string;
   x: number;
@@ -368,26 +417,52 @@ export function normalizarProyectoCasa(raw: unknown): ProyectoCasa {
         unknown
       >;
       const tipoHab = (typeof h.tipo === 'string' ? h.tipo : 'otro') as TipoHabitacion;
+      const anchoCm = Math.max(10, asNum(h.anchoCm, 300));
+      const largoCm = Math.max(10, asNum(h.largoCm, 300));
+      const formaRaw = h.forma;
+      const esL = formaRaw === 'L' && h.recorte && typeof h.recorte === 'object';
+      let recorte: RecorteHabitacionL | undefined;
+      if (esL) {
+        const rec = h.recorte as Record<string, unknown>;
+        const esq = rec.esquina;
+        const esquina: EsquinaRecorte =
+          esq === 'NO' || esq === 'NE' || esq === 'SO' || esq === 'SE' ? esq : 'NE';
+        recorte = {
+          esquina,
+          anchoCm: Math.max(10, Math.min(anchoCm - 10, asNum(rec.anchoCm, Math.round(anchoCm / 3)))),
+          largoCm: Math.max(10, Math.min(largoCm - 10, asNum(rec.largoCm, Math.round(largoCm / 3)))),
+        };
+      }
+
+      const paredes: ParedesHabitacion = {
+        norte: normalizarPared(paredesRaw.norte),
+        sur: normalizarPared(paredesRaw.sur),
+        este: normalizarPared(paredesRaw.este),
+        oeste: normalizarPared(paredesRaw.oeste),
+      };
+      if (paredesRaw.recorte_h || esL) {
+        paredes.recorte_h = normalizarPared(paredesRaw.recorte_h);
+      }
+      if (paredesRaw.recorte_v || esL) {
+        paredes.recorte_v = normalizarPared(paredesRaw.recorte_v);
+      }
+
       const hab: Habitacion = {
         id: typeof h.id === 'string' && h.id ? h.id : `hab-${idx}-${hIdx}`,
         nombre: typeof h.nombre === 'string' && h.nombre ? h.nombre : `Habitación ${hIdx + 1}`,
         tipo: tipoHab,
+        ...(esL ? { forma: 'L' as const, recorte } : {}),
         esExterior: typeof h.esExterior === 'boolean' ? h.esExterior : tipoHab === 'terraza',
         x: asNum(h.x, 0),
         y: asNum(h.y, 0),
-        anchoCm: Math.max(10, asNum(h.anchoCm, 300)),
-        largoCm: Math.max(10, asNum(h.largoCm, 300)),
+        anchoCm,
+        largoCm,
         medidaConfirmada: Boolean(h.medidaConfirmada),
         alturaTechoCm: Math.max(50, asNum(h.alturaTechoCm, alturaDef)),
         alturaTechoConfirmada: Boolean(h.alturaTechoConfirmada),
         zonasTecho: Array.isArray(h.zonasTecho) ? (h.zonasTecho as ZonaTecho[]) : [],
         notas: typeof h.notas === 'string' ? h.notas : '',
-        paredes: {
-          norte: normalizarPared(paredesRaw.norte),
-          sur: normalizarPared(paredesRaw.sur),
-          este: normalizarPared(paredesRaw.este),
-          oeste: normalizarPared(paredesRaw.oeste),
-        },
+        paredes,
         sueloColorHex:
           typeof h.sueloColorHex === 'string' && h.sueloColorHex ? h.sueloColorHex : '#D8C8B8',
         techoColorHex:

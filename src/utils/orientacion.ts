@@ -1,4 +1,5 @@
 import { DireccionPared } from '../types/casa';
+import type { SegmentoPared } from './geometria';
 
 export const ANGULO_PARED_PANTALLA: Record<DireccionPared, number> = {
   norte: 0,
@@ -67,4 +68,25 @@ export function etiquetaParedCompleta(
   orientacionNorteGrados = 0,
 ): string {
   return `Pared ${etiquetaParedConPosicion(dir, orientacionNorteGrados)}`;
+}
+
+/**
+ * Traduce cualquier segmento (4 paredes rectangulares o 6 paredes en L) a su rumbo real
+ * con posición o referencia de recorte.
+ */
+export function etiquetaSegmentoConPosicion(
+  seg: Pick<SegmentoPared, 'id' | 'orientacionBase'>,
+  orientacionNorteGrados = 0,
+): string {
+  const rumbo = obtenerRumboRealPared(seg.orientacionBase, orientacionNorteGrados);
+  if (seg.id === 'recorte_h') return `${rumbo} (recorte H)`;
+  if (seg.id === 'recorte_v') return `${rumbo} (recorte V)`;
+  return `${rumbo} (${POSICION_PARED_PANTALLA[seg.id]})`;
+}
+
+export function etiquetaSegmentoCompleta(
+  seg: Pick<SegmentoPared, 'id' | 'orientacionBase'>,
+  orientacionNorteGrados = 0,
+): string {
+  return `Pared ${etiquetaSegmentoConPosicion(seg, orientacionNorteGrados)}`;
 }

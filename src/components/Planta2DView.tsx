@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Compass, Maximize2, Minus, Plus, Ruler } from 'lucide-react';
 import {
-  DIRECCIONES_PARED,
+  CampoMedidaHabitacion,
   DeslizamientoCorredera,
-  DireccionPared,
+  ETIQUETAS_CAMPO_MEDIDA,
   ElementoArquitectonico,
   ElementoSeleccionado,
   Habitacion,
+  IdPared,
   LadoBisagra,
   Planta,
   Puerta,
@@ -19,15 +20,22 @@ import {
 import {
   EsquinaResize,
   centroHuecoEnPlantaSvg,
+  elementoEsVerticalEnPlanta,
+  getGeometriaHabitacion,
   longitudParedCm,
-  obtenerSegmentosPared,
+  obtenerCampoMedidaParaSegmento,
+  obtenerGeometriaHuecoEnSegmento,
+  obtenerSegmentoParedPorId,
+  obtenerSegmentosParedInterior,
   pantallaASvgCm,
   proyectarHuecoEnParedes,
+  puntoEnPoligono,
+  puntoEnSegmento,
   redimensionarElementoEnPlanta2D,
   redimensionarHuecoEnPlanta2D,
   svgCmAPantallaContenedor,
 } from '../utils/geometria';
-import { etiquetaParedConPosicion, normalizarGrados } from '../utils/orientacion';
+import { etiquetaSegmentoConPosicion, normalizarGrados } from '../utils/orientacion';
 import { formatearM2 } from '../utils/superficies';
 
 interface Planta2DViewProps {
@@ -39,6 +47,7 @@ interface Planta2DViewProps {
   onCambiarOrientacion: (grados: number) => void;
   elementoSeleccionado: ElementoSeleccionado | null;
   onSeleccionarElemento: (sel: ElementoSeleccionado | null) => void;
+  onEnfocarMedida?: (habitacionId: string, campo: CampoMedidaHabitacion) => void;
   onInicioInteraccion?: () => void;
   onFinInteraccion?: () => void;
 }
@@ -54,7 +63,7 @@ interface DragHuecoState {
   tipo: 'puerta' | 'ventana';
   id: string;
   pointerId: number;
-  paredActual: DireccionPared;
+  paredActual: IdPared;
   anchoCm: number;
   altoCm: number;
 }
@@ -62,7 +71,7 @@ interface DragHuecoState {
 interface ResizeHueco2DState {
   tipo: 'puerta' | 'ventana';
   id: string;
-  pared: DireccionPared;
+  pared: IdPared;
   extremo: 'izquierda' | 'derecha';
   posInicial: number;
   anchoInicial: number;
@@ -86,8 +95,8 @@ interface TooltipArrastre {
   altoOFondoCm?: number;
   izqCm?: number;
   derCm?: number;
-  pared?: DireccionPared;
-  avisoAbierta?: DireccionPared;
+  pared?: IdPared;
+  avisoAbierta?: IdPared;
 }
 
 function calcularBoundsPlanta(habitaciones: Habitacion[]) {
@@ -105,49 +114,6 @@ function calcularBoundsPlanta(habitaciones: Habitacion[]) {
     maxY = Math.max(maxY, h.y + h.largoCm);
   }
   return { minX, minY, maxX, maxY };
-}
-
-function obtenerGeometriaHueco2D(
-  hab: Habitacion,
-  pared: DireccionPared,
-  pos: number,
-  w: number,
-) {
-  const { x, y, anchoCm: W, largoCm: H } = hab;
-  let x1 = x;
-  let y1 = y;
-  let x2 = x;
-  let y2 = y;
-  let nx = 0;
-  let ny = 0;
-
-  if (pared === 'norte') {
-    x1 = x + pos;
-    y1 = y;
-    x2 = x + pos + w;
-    y2 = y;
-    ny = 1;
-  } else if (pared === 'sur') {
-    x1 = x + W - pos;
-    y1 = y + H;
-    x2 = x + W - pos - w;
-    y2 = y + H;
-    ny = -1;
-  } else if (pared === 'oeste') {
-    x1 = x;
-    y1 = y + H - pos;
-    x2 = x;
-    y2 = y + H - pos - w;
-    nx = 1;
-  } else {
-    x1 = x + W;
-    y1 = y + pos;
-    x2 = x + W;
-    y2 = y + pos + w;
-    nx = -1;
-  }
-
-  return { x1, y1, x2, y2, nx, ny };
 }
 
 function renderHojaConArco2D(
@@ -222,7 +188,7 @@ function renderHojaConArco2D(
 
 function renderApertura2D(
   hab: Habitacion,
-  pared: DireccionPared,
+  pared: IdPared,
   posicionCm: number,
   anchoCm: number,
   config: {
@@ -235,11 +201,10 @@ function renderApertura2D(
   destacada: boolean,
   arrastrando: boolean,
 ) {
-  const { x1, y1, x2, y2, nx, ny } = obtenerGeometriaHueco2D(hab, pared, posicionCm, anchoCm);
+  const { x1, y1, x2, y2, nx, ny } = obtenerGeometriaHuecoEnSegmento(hab, pared, posicionCm, anchoCm);
   const w = anchoCm;
   const dirSign = config.sentidoApertura === 'exterior' ? -1 : 1;
 
-  // Coordenadas interpoladas a lo largo del hueco (t=0 es izquierda interior, t=1 es derecha interior)
   const pt = (t: number) => ({
     x: x1 + (x2 - x1) * t,
     y: y1 + (y2 - y1) * t,
@@ -249,7 +214,6 @@ function renderApertura2D(
 
   return (
     <g pointerEvents="none">
-      {/* Ruptura del muro */}
       <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#ffffff" strokeWidth={11} />
       {destacada && (
         <line
@@ -263,12 +227,10 @@ function renderApertura2D(
         />
       )}
 
-      {/* Marco fino en muro para ventanas (permite distinguir ventanas de puertas en cualquier apertura) */}
       {esVentana && config.tipoApertura !== 'fija' && config.tipoApertura !== 'corredera' && (
         <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#bae6fd" strokeWidth={3.2} />
       )}
 
-      {/* FIJA (ventanas): doble línea cerrada en el grosor del muro */}
       {config.tipoApertura === 'fija' && (
         <>
           <line
@@ -291,7 +253,6 @@ function renderApertura2D(
         </>
       )}
 
-      {/* CORREDERA: dos carriles paralelos ligeramente solapados sin arco de barrido */}
       {config.tipoApertura === 'corredera' && (() => {
         const ox = nx * 3.2;
         const oy = ny * 3.2;
@@ -327,7 +288,6 @@ function renderApertura2D(
         );
       })()}
 
-      {/* 1 HOJA: bisagra exactamente en izquierda (x1,y1) o derecha (x2,y2) + arco 90° */}
       {config.tipoApertura === 'hoja' &&
         renderHojaConArco2D(
           config.ladoBisagra === 'derecha' ? x2 : x1,
@@ -344,7 +304,6 @@ function renderApertura2D(
           'hoja-1',
         )}
 
-      {/* DOBLE HOJA: dos hojas simétricas de ancho/2 abriendo hacia sentidoApertura */}
       {config.tipoApertura === 'doble_hoja' && (() => {
         const mid = pt(0.5);
         const hw = w / 2;
@@ -396,7 +355,7 @@ function renderVentanaVisual(hab: Habitacion, v: Ventana, destacada: boolean, ar
 }
 
 function renderElemento2D(hab: Habitacion, el: ElementoArquitectonico) {
-  const isVerticalWall = el.anclaje === 'pared' && (el.pared === 'este' || el.pared === 'oeste');
+  const isVerticalWall = elementoEsVerticalEnPlanta(hab, el);
   const w = isVerticalWall ? el.fondoCm : el.anchoCm;
   const h = isVerticalWall ? el.anchoCm : el.fondoCm;
   const gx = hab.x + el.x;
@@ -534,6 +493,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
   onCambiarOrientacion,
   elementoSeleccionado,
   onSeleccionarElemento,
+  onEnfocarMedida,
   onInicioInteraccion,
   onFinInteraccion,
 }) => {
@@ -545,6 +505,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
   const [arrastrandoHuecoId, setArrastrandoHuecoId] = useState<string | null>(null);
   const [tooltipArrastre, setTooltipArrastre] = useState<TooltipArrastre | null>(null);
   const [paneando, setPaneando] = useState(false);
+  const [cotaHover, setCotaHover] = useState<string | null>(null);
 
   useEffect(() => {
     setGradosInput(String(orientacionNorteGrados));
@@ -597,7 +558,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     e: React.PointerEvent<SVGGElement>,
     tipo: 'puerta' | 'ventana',
     id: string,
-    pared: DireccionPared,
+    pared: IdPared,
     posicionCm: number,
     anchoCm: number,
     altoCm: number,
@@ -723,7 +684,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     e: React.PointerEvent<SVGGElement>,
     tipo: 'puerta' | 'ventana',
     id: string,
-    pared: DireccionPared,
+    pared: IdPared,
     extremo: 'izquierda' | 'derecha',
     posInicial: number,
     anchoInicial: number,
@@ -841,13 +802,17 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     };
     setArrastrandoHuecoId(el.id);
 
-    const isV = el.anclaje === 'pared' && (el.pared === 'este' || el.pared === 'oeste');
+    const isV = elementoEsVerticalEnPlanta(habitacionSeleccionada, el);
     const w = isV ? el.fondoCm : el.anchoCm;
-    actualizarTooltipDesdeSvg(habitacionSeleccionada.x + el.x + w / 2, habitacionSeleccionada.y + el.y, {
-      modo: 'redimensionar_elem',
-      anchoCm: Math.round(el.anchoCm),
-      altoOFondoCm: Math.round(el.fondoCm),
-    });
+    actualizarTooltipDesdeSvg(
+      habitacionSeleccionada.x + el.x + w / 2,
+      habitacionSeleccionada.y + el.y,
+      {
+        modo: 'redimensionar_elem',
+        anchoCm: Math.round(el.anchoCm),
+        altoOFondoCm: Math.round(el.fondoCm),
+      },
+    );
   };
 
   const handleResizeElemMove = (e: React.PointerEvent<SVGGElement>) => {
@@ -873,9 +838,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       ),
     });
 
-    const isV =
-      rs.elInicial.anclaje === 'pared' &&
-      (rs.elInicial.pared === 'este' || rs.elInicial.pared === 'oeste');
+    const isV = elementoEsVerticalEnPlanta(habitacionSeleccionada, rs.elInicial);
     const w = isV ? res.fondoCm : res.anchoCm;
     actualizarTooltipDesdeSvg(
       habitacionSeleccionada.x + res.x + w / 2,
@@ -901,7 +864,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     onFinInteraccion?.();
   };
 
-  // --- PRIORIDADES 2 y 3: Selección de habitación (< 6 px) y Paneo / Zoom (>= 6 px o 2 dedos) ---
+  // --- PRIORIDADES 2 y 3: Selección exacta punto-en-polígono (< 6 px) y Paneo / Zoom (>= 6 px) ---
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const gestureRef = useRef<{
     startViewBox: ViewBoxState;
@@ -919,12 +882,8 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       if (!pt) return null;
       for (let i = planta.habitaciones.length - 1; i >= 0; i--) {
         const h = planta.habitaciones[i];
-        if (
-          pt.x >= h.x &&
-          pt.x <= h.x + h.anchoCm &&
-          pt.y >= h.y &&
-          pt.y <= h.y + h.largoCm
-        ) {
+        const geom = getGeometriaHabitacion(h);
+        if (puntoEnPoligono(pt.x, pt.y, geom.vertices)) {
           return h.id;
         }
       }
@@ -1011,7 +970,6 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     if (pts.length === 1) {
       const dxPx = pts[0].x - g.startCenter.x;
       const dyPx = pts[0].y - g.startCenter.y;
-      // Prioridad 3: solo panear si el puntero se desplaza >= 6 px
       if (!g.moved && Math.hypot(dxPx, dyPx) < 6) {
         return;
       }
@@ -1020,7 +978,10 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
         setPaneando(true);
       }
       const ctm = svg.getScreenCTM();
-      const scale = ctm && ctm.a > 0 ? 1 / ctm.a : Math.max(g.startViewBox.w / rect.width, g.startViewBox.h / rect.height);
+      const scale =
+        ctm && ctm.a > 0
+          ? 1 / ctm.a
+          : Math.max(g.startViewBox.w / rect.width, g.startViewBox.h / rect.height);
       setViewBox({
         ...g.startViewBox,
         x: g.startViewBox.x - dxPx * scale,
@@ -1059,7 +1020,6 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       return;
     }
 
-    // Prioridad 2: si se movió menos de 6 px al soltar, seleccionar la habitación clicada (o limpiar elemento si es la misma)
     if (g && !g.moved && !g.hadMultiTouch) {
       if (g.pressedHabId) {
         if (g.pressedHabId === habitacionSeleccionadaId) {
@@ -1078,6 +1038,12 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
 
   const handleVisualR = Math.max(4.5, Math.min(10, viewBox.w * 0.0085));
   const handleHitR = Math.max(16, viewBox.w * 0.028);
+
+  const etiquetaParedTooltip = (paredId: IdPared) => {
+    if (!habitacionSeleccionada) return paredId;
+    const seg = obtenerSegmentoParedPorId(habitacionSeleccionada, paredId);
+    return etiquetaSegmentoConPosicion(seg, orientacionNorteGrados);
+  };
 
   return (
     <div ref={containerRef} className="relative flex h-full w-full flex-col bg-slate-100">
@@ -1129,10 +1095,10 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
         <span>·</span>
         <span>{planta.habitaciones.length} estancias</span>
         <span>·</span>
-        <span>Toca una habitación · Arrastra sus puertas/ventanas o mueve el plano</span>
+        <span>Toca una habitación · Arrastra sus puertas/ventanas o estira tiradores</span>
       </div>
 
-      {/* Etiqueta flotante de cotas en vivo al arrastrar (desplazada hacia arriba para iPad) */}
+      {/* Etiqueta flotante de cotas en vivo al arrastrar o redimensionar */}
       {tooltipArrastre && (
         <div
           className="pointer-events-none absolute z-30 -translate-x-1/2 -translate-y-full"
@@ -1142,10 +1108,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
             {tooltipArrastre.avisoAbierta && (
               <div className="flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-800 shadow-md">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  {etiquetaParedConPosicion(tooltipArrastre.avisoAbierta, orientacionNorteGrados)} es
-                  abierta (sin tabique)
-                </span>
+                <span>{etiquetaParedTooltip(tooltipArrastre.avisoAbierta)} es abierta</span>
               </div>
             )}
             <div className="whitespace-nowrap rounded-xl bg-slate-900/95 px-3 py-1.5 text-xs font-bold text-white shadow-lg ring-1 ring-white/15">
@@ -1174,7 +1137,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                   </span>
                   {tooltipArrastre.pared && (
                     <span className="ml-2 text-[11px] font-medium text-sky-300">
-                      {etiquetaParedConPosicion(tooltipArrastre.pared, orientacionNorteGrados)}
+                      {etiquetaParedTooltip(tooltipArrastre.pared)}
                     </span>
                   )}
                 </>
@@ -1360,7 +1323,6 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
             </pattern>
           </defs>
 
-          {/* Cuadrícula de fondo (no bloquea clics) */}
           <rect
             x={-3000}
             y={-3000}
@@ -1370,44 +1332,36 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
             pointerEvents="none"
           />
 
-          {/* 1. Habitaciones: toda el área interior clicable; textos/zonasTecho/elementos con pointerEvents="none" */}
+          {/* 1. Polígonos continuos de habitaciones (4 vértices rectangular o 6 vértices en L) */}
           {planta.habitaciones.map((hab) => {
             const seleccionada = hab.id === habitacionSeleccionadaId;
-            const areaM2 = (hab.anchoCm * hab.largoCm) / 10000;
+            const geom = getGeometriaHabitacion(hab);
+            const polyPoints = geom.vertices.map((v) => `${v.x},${v.y}`).join(' ');
+            const areaM2 = geom.areaSueloCm2 / 10000;
             const minDim = Math.min(hab.anchoCm, hab.largoCm);
-            const titleSize = Math.max(11, Math.min(18, minDim * 0.14));
-            const subSize = Math.max(10, Math.min(14, minDim * 0.11));
+            const titleSize = Math.max(12, Math.min(18, minDim * 0.12));
+            const subSize = Math.max(10.5, Math.min(14, minDim * 0.095));
 
             return (
               <g key={hab.id}>
-                {/* Área interior clicable de la habitación */}
-                <rect
+                <polygon
                   data-hab-id={hab.id}
-                  x={hab.x}
-                  y={hab.y}
-                  width={hab.anchoCm}
-                  height={hab.largoCm}
+                  points={polyPoints}
                   fill={hab.esExterior ? '#e7d7c1' : hab.sueloColorHex || '#D8C8B8'}
                   fillOpacity={seleccionada ? 0.95 : 0.78}
                   className="cursor-pointer"
                 />
                 {hab.esExterior && (
-                  <rect
-                    x={hab.x}
-                    y={hab.y}
-                    width={hab.anchoCm}
-                    height={hab.largoCm}
+                  <polygon
+                    points={polyPoints}
                     fill="url(#exteriorTile)"
                     pointerEvents="none"
                   />
                 )}
 
                 {seleccionada && (
-                  <rect
-                    x={hab.x + 3}
-                    y={hab.y + 3}
-                    width={Math.max(0, hab.anchoCm - 6)}
-                    height={Math.max(0, hab.largoCm - 6)}
+                  <polygon
+                    points={polyPoints}
                     fill="rgba(14, 165, 233, 0.10)"
                     stroke="#0284c7"
                     strokeWidth={3}
@@ -1416,7 +1370,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                   />
                 )}
 
-                {/* Zonas de techo (pointerEvents="none" para no bloquear clic en habitación) */}
+                {/* Zonas de techo */}
                 {hab.zonasTecho.map((z) => (
                   <g key={z.id} pointerEvents="none">
                     <rect
@@ -1444,14 +1398,14 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                   </g>
                 ))}
 
-                {/* Elementos arquitectónicos (pointerEvents="none") */}
+                {/* Elementos arquitectónicos */}
                 {hab.elementosArquitectonicos.map((el) => renderElemento2D(hab, el))}
 
-                {/* Etiqueta de nombre, m² y altura (pointerEvents="none") */}
+                {/* Única etiqueta centrada en el brazo principal interior */}
                 <g pointerEvents="none">
                   <text
-                    x={hab.x + hab.anchoCm / 2}
-                    y={hab.y + hab.largoCm / 2 - subSize * 0.6}
+                    x={geom.centroEtiqueta.x}
+                    y={geom.centroEtiqueta.y - subSize * 0.6}
                     textAnchor="middle"
                     dominantBaseline="middle"
                     fontSize={titleSize}
@@ -1461,8 +1415,8 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                     {hab.nombre}
                   </text>
                   <text
-                    x={hab.x + hab.anchoCm / 2}
-                    y={hab.y + hab.largoCm / 2 + subSize * 0.75}
+                    x={geom.centroEtiqueta.x}
+                    y={geom.centroEtiqueta.y + subSize * 0.75}
                     textAnchor="middle"
                     dominantBaseline="middle"
                     fontSize={subSize}
@@ -1477,57 +1431,26 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
             );
           })}
 
-          {/* 2. Muros reales (tabique / parcial) y pasos abiertos */}
+          {/* 2. Muros perimetrales reales (4 o 6 segmentos sin ninguna línea interior en L) */}
           {planta.habitaciones.map((hab) => {
             const seleccionada = hab.id === habitacionSeleccionadaId;
+            const geomHab = getGeometriaHabitacion(hab);
             return (
               <g key={`walls-${hab.id}`} pointerEvents="none">
-                {DIRECCIONES_PARED.map((dir) => {
-                  const geom = obtenerSegmentosPared(hab, dir, planta.habitaciones);
-                  const toCoords = (segInicio: number, segFin: number) => {
-                    if (dir === 'norte') {
-                      return {
-                        x1: hab.x + segInicio,
-                        y1: hab.y,
-                        x2: hab.x + segFin,
-                        y2: hab.y,
-                      };
-                    }
-                    if (dir === 'sur') {
-                      return {
-                        x1: hab.x + segInicio,
-                        y1: hab.y + hab.largoCm,
-                        x2: hab.x + segFin,
-                        y2: hab.y + hab.largoCm,
-                      };
-                    }
-                    if (dir === 'oeste') {
-                      return {
-                        x1: hab.x,
-                        y1: hab.y + segInicio,
-                        x2: hab.x,
-                        y2: hab.y + segFin,
-                      };
-                    }
-                    return {
-                      x1: hab.x + hab.anchoCm,
-                      y1: hab.y + segInicio,
-                      x2: hab.x + hab.anchoCm,
-                      y2: hab.y + segFin,
-                    };
-                  };
-
+                {geomHab.segmentosPared.map((seg) => {
+                  const segPared = obtenerSegmentosParedInterior(hab, seg.id, planta.habitaciones);
                   return (
-                    <g key={dir}>
-                      {geom.solidos.map((seg, i) => {
-                        const c = toCoords(seg.inicioCm, seg.finCm);
+                    <g key={seg.id}>
+                      {segPared.solidos.map((tramo, i) => {
+                        const p1 = puntoEnSegmento(seg, tramo.inicioCm);
+                        const p2 = puntoEnSegmento(seg, tramo.finCm);
                         return (
                           <line
                             key={`s-${i}`}
-                            x1={c.x1}
-                            y1={c.y1}
-                            x2={c.x2}
-                            y2={c.y2}
+                            x1={p1.x}
+                            y1={p1.y}
+                            x2={p2.x}
+                            y2={p2.y}
                             stroke={seleccionada ? '#0f172a' : '#334155'}
                             strokeWidth={seleccionada ? 7.5 : 6.5}
                             strokeLinecap="square"
@@ -1535,15 +1458,16 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                         );
                       })}
                       {seleccionada &&
-                        geom.abiertos.map((seg, i) => {
-                          const c = toCoords(seg.inicioCm, seg.finCm);
+                        segPared.abiertos.map((tramo, i) => {
+                          const p1 = puntoEnSegmento(seg, tramo.inicioCm);
+                          const p2 = puntoEnSegmento(seg, tramo.finCm);
                           return (
                             <line
                               key={`a-${i}`}
-                              x1={c.x1}
-                              y1={c.y1}
-                              x2={c.x2}
-                              y2={c.y2}
+                              x1={p1.x}
+                              y1={p1.y}
+                              x2={p2.x}
+                              y2={p2.y}
                               stroke="#38bdf8"
                               strokeWidth={2}
                               strokeDasharray="6 6"
@@ -1558,7 +1482,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
             );
           })}
 
-          {/* 3. Puertas y ventanas de habitaciones NO seleccionadas (pointerEvents="none") */}
+          {/* 3. Puertas y ventanas de habitaciones NO seleccionadas */}
           {planta.habitaciones
             .filter((hab) => hab.id !== habitacionSeleccionadaId)
             .map((hab) => (
@@ -1572,149 +1496,223 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
               </g>
             ))}
 
-          {/* 4. Cotas automáticas en cm (pointerEvents="none") */}
+          {/* 4. Cotas automáticas en cm: las 4 o 6 paredes perimetrales (pastillas azules clicables) */}
           {mostrarCotas &&
             planta.habitaciones.map((hab) => {
               const seleccionada = hab.id === habitacionSeleccionadaId;
+              const geomHab = getGeometriaHabitacion(hab);
               const pref = hab.medidaConfirmada ? '' : '~';
+
               if (!seleccionada) {
                 return (
-                  <g key={`dim-mini-${hab.id}`} pointerEvents="none" opacity={0.75}>
-                    <text
-                      x={hab.x + hab.anchoCm / 2}
-                      y={hab.y + 15}
-                      textAnchor="middle"
-                      fontSize={10.5}
-                      fill="#475569"
-                      fontWeight={600}
-                    >
-                      {pref}
-                      {hab.anchoCm} cm
-                    </text>
-                    <text
-                      x={hab.x + 14}
-                      y={hab.y + hab.largoCm / 2}
-                      textAnchor="middle"
-                      fontSize={10.5}
-                      fill="#475569"
-                      fontWeight={600}
-                      transform={`rotate(-90 ${hab.x + 14} ${hab.y + hab.largoCm / 2})`}
-                    >
-                      {pref}
-                      {hab.largoCm} cm
-                    </text>
+                  <g key={`dim-mini-${hab.id}`} pointerEvents="none">
+                    {geomHab.segmentosPared.map((seg) => {
+                      if (seg.longitudCm < 55) return null;
+                      // Mostrar cotas discretas interiores solo en paredes principales norte/oeste o en todos los lados de una L
+                      if (geomHab.forma === 'rectangular' && seg.id !== 'norte' && seg.id !== 'oeste') {
+                        return null;
+                      }
+                      const mid = puntoEnSegmento(seg, seg.longitudCm / 2);
+                      const lx = mid.x + seg.nx * 15;
+                      const ly = mid.y + seg.ny * 15;
+                      const vertical = Math.abs(seg.uy) > 0.5;
+                      const campo = obtenerCampoMedidaParaSegmento(hab, seg.id);
+                      const hoverKey = `${hab.id}:${seg.id}`;
+                      const hovered = cotaHover === hoverKey;
+                      const label = `${pref}${seg.longitudCm}`;
+                      const miniW = Math.max(34, label.length * 6.5 + 10);
+                      const hitW = Math.max(miniW + 10, 44);
+
+                      return (
+                        <g
+                          key={`dm-${seg.id}`}
+                          transform={`translate(${lx}, ${ly})${vertical ? ' rotate(-90)' : ''}${hovered ? ' scale(1.08)' : ''}`}
+                          pointerEvents="auto"
+                          role="button"
+                          style={{ cursor: 'pointer' }}
+                          onPointerEnter={() => setCotaHover(hoverKey)}
+                          onPointerLeave={() =>
+                            setCotaHover((prev) => (prev === hoverKey ? null : prev))
+                          }
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                          }}
+                          onPointerUp={(e) => {
+                            e.stopPropagation();
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCotaHover(null);
+                            onEnfocarMedida?.(hab.id, campo);
+                          }}
+                        >
+                          <title>
+                            {`Editar ${ETIQUETAS_CAMPO_MEDIDA[campo]} de ${hab.nombre} (${seg.longitudCm} cm)`}
+                          </title>
+                          {/* Área táctil cómoda para iPad */}
+                          <rect
+                            x={-hitW / 2}
+                            y={-14}
+                            width={hitW}
+                            height={28}
+                            rx={7}
+                            fill="transparent"
+                          />
+                          <rect
+                            x={-miniW / 2}
+                            y={-8.5}
+                            width={miniW}
+                            height={17}
+                            rx={4.5}
+                            fill={hovered ? '#0284c7' : '#e0f2fe'}
+                            fillOpacity={hovered ? 1 : 0.9}
+                            stroke={hovered ? '#bae6fd' : '#38bdf8'}
+                            strokeWidth={hovered ? 1.8 : 1}
+                            pointerEvents="none"
+                          />
+                          <text
+                            x={0}
+                            y={0.5}
+                            textAnchor="middle"
+                            dominantBaseline="middle"
+                            fontSize={10}
+                            fill={hovered ? '#ffffff' : '#0369a1'}
+                            fontWeight={700}
+                            pointerEvents="none"
+                          >
+                            {label}
+                          </text>
+                        </g>
+                      );
+                    })}
                   </g>
                 );
               }
               return null;
             })}
 
-          {mostrarCotas && habitacionSeleccionada && (
-            <g pointerEvents="none">
-              {(() => {
-                const h = habitacionSeleccionada;
-                const pref = h.medidaConfirmada ? '' : '~';
-                const off = 26;
-                return (
-                  <>
-                    <line
-                      x1={h.x}
-                      y1={h.y - 6}
-                      x2={h.x}
-                      y2={h.y - off - 6}
-                      stroke="#0284c7"
-                      strokeWidth={1.6}
-                    />
-                    <line
-                      x1={h.x + h.anchoCm}
-                      y1={h.y - 6}
-                      x2={h.x + h.anchoCm}
-                      y2={h.y - off - 6}
-                      stroke="#0284c7"
-                      strokeWidth={1.6}
-                    />
-                    <line
-                      x1={h.x}
-                      y1={h.y - off}
-                      x2={h.x + h.anchoCm}
-                      y2={h.y - off}
-                      stroke="#0284c7"
-                      strokeWidth={2}
-                    />
-                    <rect
-                      x={h.x + h.anchoCm / 2 - 36}
-                      y={h.y - off - 12}
-                      width={72}
-                      height={22}
-                      rx={6}
-                      fill="#0284c7"
-                    />
-                    <text
-                      x={h.x + h.anchoCm / 2}
-                      y={h.y - off - 0.5}
-                      textAnchor="middle"
-                      dominantBaseline="middle"
-                      fontSize={12}
-                      fontWeight={700}
-                      fill="#ffffff"
-                    >
-                      {pref}
-                      {h.anchoCm} cm
-                    </text>
+          {mostrarCotas && habitacionSeleccionada && (() => {
+            const geomHab = getGeometriaHabitacion(habitacionSeleccionada);
+            const pref = habitacionSeleccionada.medidaConfirmada ? '' : '~';
+            return (
+              <g pointerEvents="none">
+                {geomHab.segmentosPared.map((seg) => {
+                  const off = seg.longitudCm < 95 ? 18 : 26;
+                  // Desplazar hacia fuera de la habitación (-nx, -ny)
+                  const ox = -seg.nx * off;
+                  const oy = -seg.ny * off;
+                  const ex = -seg.nx * (off + 5);
+                  const ey = -seg.ny * (off + 5);
+                  const sx = -seg.nx * 6;
+                  const sy = -seg.ny * 6;
+                  const mid = puntoEnSegmento(seg, seg.longitudCm / 2);
+                  const tx = mid.x + ox;
+                  const ty = mid.y + oy;
+                  const vertical = Math.abs(seg.uy) > 0.5;
+                  const label = `${pref}${seg.longitudCm} cm`;
+                  const pillW = Math.max(54, label.length * 7 + 12);
+                  const hitW = Math.max(pillW + 14, 62);
+                  const campo = obtenerCampoMedidaParaSegmento(habitacionSeleccionada, seg.id);
+                  const hoverKey = `${habitacionSeleccionada.id}:${seg.id}`;
+                  const hovered = cotaHover === hoverKey;
 
-                    <line
-                      x1={h.x - 6}
-                      y1={h.y}
-                      x2={h.x - off - 6}
-                      y2={h.y}
-                      stroke="#0284c7"
-                      strokeWidth={1.6}
-                    />
-                    <line
-                      x1={h.x - 6}
-                      y1={h.y + h.largoCm}
-                      x2={h.x - off - 6}
-                      y2={h.y + h.largoCm}
-                      stroke="#0284c7"
-                      strokeWidth={1.6}
-                    />
-                    <line
-                      x1={h.x - off}
-                      y1={h.y}
-                      x2={h.x - off}
-                      y2={h.y + h.largoCm}
-                      stroke="#0284c7"
-                      strokeWidth={2}
-                    />
-                    <g
-                      transform={`translate(${h.x - off}, ${h.y + h.largoCm / 2}) rotate(-90)`}
-                    >
-                      <rect x={-36} y={-11} width={72} height={22} rx={6} fill="#0284c7" />
-                      <text
-                        x={0}
-                        y={0.5}
-                        textAnchor="middle"
-                        dominantBaseline="middle"
-                        fontSize={12}
-                        fontWeight={700}
-                        fill="#ffffff"
+                  return (
+                    <g key={`dim-sel-${seg.id}`}>
+                      <line
+                        x1={seg.x1 + sx}
+                        y1={seg.y1 + sy}
+                        x2={seg.x1 + ex}
+                        y2={seg.y1 + ey}
+                        stroke="#0284c7"
+                        strokeWidth={1.4}
+                        pointerEvents="none"
+                      />
+                      <line
+                        x1={seg.x2 + sx}
+                        y1={seg.y2 + sy}
+                        x2={seg.x2 + ex}
+                        y2={seg.y2 + ey}
+                        stroke="#0284c7"
+                        strokeWidth={1.4}
+                        pointerEvents="none"
+                      />
+                      <line
+                        x1={seg.x1 + ox}
+                        y1={seg.y1 + oy}
+                        x2={seg.x2 + ox}
+                        y2={seg.y2 + oy}
+                        stroke="#0284c7"
+                        strokeWidth={1.9}
+                        pointerEvents="none"
+                      />
+                      <g
+                        transform={`translate(${tx}, ${ty})${vertical ? ' rotate(-90)' : ''}${hovered ? ' scale(1.07)' : ''}`}
+                        pointerEvents="auto"
+                        role="button"
+                        style={{ cursor: 'pointer' }}
+                        onPointerEnter={() => setCotaHover(hoverKey)}
+                        onPointerLeave={() =>
+                          setCotaHover((prev) => (prev === hoverKey ? null : prev))
+                        }
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                        }}
+                        onPointerUp={(e) => {
+                          e.stopPropagation();
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onEnfocarMedida?.(habitacionSeleccionada.id, campo);
+                        }}
                       >
-                        {pref}
-                        {h.largoCm} cm
-                      </text>
+                        <title>
+                          {`Clic para editar ${ETIQUETAS_CAMPO_MEDIDA[campo]} (${seg.longitudCm} cm)`}
+                        </title>
+                        {/* Área táctil invisible ampliada para iPad/iPhone */}
+                        <rect
+                          x={-hitW / 2}
+                          y={-17}
+                          width={hitW}
+                          height={34}
+                          rx={8}
+                          fill="transparent"
+                        />
+                        <rect
+                          x={-pillW / 2}
+                          y={-10}
+                          width={pillW}
+                          height={20}
+                          rx={5}
+                          fill={hovered ? '#0369a1' : '#0284c7'}
+                          stroke={hovered ? '#bae6fd' : '#ffffff'}
+                          strokeWidth={hovered ? 2.4 : 1}
+                          pointerEvents="none"
+                        />
+                        <text
+                          x={0}
+                          y={0.5}
+                          textAnchor="middle"
+                          dominantBaseline="middle"
+                          fontSize={11}
+                          fontWeight={700}
+                          fill="#ffffff"
+                          pointerEvents="none"
+                        >
+                          {label}
+                        </text>
+                      </g>
                     </g>
-                  </>
-                );
-              })()}
-            </g>
-          )}
+                  );
+                })}
+              </g>
+            );
+          })()}
 
           {/* 5. PRIORIDAD 1 y 0: Elementos arquitectónicos, puertas, ventanas y tiradores de la habitación seleccionada */}
           {habitacionSeleccionada && (
             <g>
-              {/* Elementos arquitectónicos clicables de la habitación seleccionada */}
               {habitacionSeleccionada.elementosArquitectonicos.map((el) => {
-                const isV = el.anclaje === 'pared' && (el.pared === 'este' || el.pared === 'oeste');
+                const isV = elementoEsVerticalEnPlanta(habitacionSeleccionada, el);
                 const w = isV ? el.fondoCm : el.anchoCm;
                 const h = isV ? el.anchoCm : el.fondoCm;
                 const gx = habitacionSeleccionada.x + el.x;
@@ -1778,21 +1776,19 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                 );
               })}
 
-              {/* Ventanas de la habitación seleccionada + tiradores de extremos si está seleccionada */}
               {habitacionSeleccionada.ventanas.map((v) => {
                 const arrastrando = arrastrandoHuecoId === v.id;
                 const sel =
                   elementoSeleccionado?.habitacionId === habitacionSeleccionada.id &&
                   elementoSeleccionado.tipo === 'ventana' &&
                   elementoSeleccionado.id === v.id;
-                const { x1, y1, x2, y2 } = obtenerGeometriaHueco2D(
+                const { seg, x1, y1, x2, y2 } = obtenerGeometriaHuecoEnSegmento(
                   habitacionSeleccionada,
                   v.pared,
                   v.posicionCm,
                   v.anchoCm,
                 );
-                const cursorResize =
-                  v.pared === 'norte' || v.pared === 'sur' ? 'ew-resize' : 'ns-resize';
+                const cursorResize = Math.abs(seg.ux) > 0.5 ? 'ew-resize' : 'ns-resize';
                 return (
                   <g key={`drag-v-${v.id}`}>
                     <g
@@ -1868,21 +1864,19 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                 );
               })}
 
-              {/* Puertas de la habitación seleccionada + tiradores de extremos si está seleccionada */}
               {habitacionSeleccionada.puertas.map((p) => {
                 const arrastrando = arrastrandoHuecoId === p.id;
                 const sel =
                   elementoSeleccionado?.habitacionId === habitacionSeleccionada.id &&
                   elementoSeleccionado.tipo === 'puerta' &&
                   elementoSeleccionado.id === p.id;
-                const { x1, y1, x2, y2 } = obtenerGeometriaHueco2D(
+                const { seg, x1, y1, x2, y2 } = obtenerGeometriaHuecoEnSegmento(
                   habitacionSeleccionada,
                   p.pared,
                   p.posicionCm,
                   p.anchoCm,
                 );
-                const cursorResize =
-                  p.pared === 'norte' || p.pared === 'sur' ? 'ew-resize' : 'ns-resize';
+                const cursorResize = Math.abs(seg.ux) > 0.5 ? 'ew-resize' : 'ns-resize';
                 return (
                   <g key={`drag-p-${p.id}`}>
                     <g

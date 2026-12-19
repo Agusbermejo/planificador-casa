@@ -1,18 +1,18 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
-  DIRECCIONES_PARED,
   DeslizamientoCorredera,
-  DireccionPared,
   ETIQUETAS_INSTALACION,
   ElementoArquitectonico,
   ElementoSeleccionado,
   Habitacion,
+  IdPared,
   InstalacionElectrica,
   LadoBisagra,
   Planta,
   SentidoApertura,
   TipoAperturaVentana,
   TipoElementoSeleccionado,
+  obtenerParedSegura,
   resolverAperturaPuerta,
   resolverAperturaVentana,
   resolverTamanoInstalacion,
@@ -20,21 +20,23 @@ import {
 import {
   EsquinaResize,
   RectAlzado,
-  longitudParedCm,
+  calcularCoordsElementoEnSegmento,
+  getGeometriaHabitacion,
   obtenerPerfilTechoParedInterior,
+  obtenerSegmentoParedPorId,
   obtenerSegmentosParedInterior,
   pantallaASvgCm,
   redimensionarRectEnAlzado,
   redondearCm,
   svgCmAPantallaContenedor,
 } from '../utils/geometria';
-import { etiquetaParedCompleta, etiquetaParedConPosicion } from '../utils/orientacion';
+import { etiquetaSegmentoCompleta, etiquetaSegmentoConPosicion } from '../utils/orientacion';
 
 interface AlzadoParedViewProps {
   planta: Planta;
   habitacion: Habitacion | null;
-  paredActiva: DireccionPared;
-  onCambiarPared: (dir: DireccionPared) => void;
+  paredActiva: IdPared;
+  onCambiarPared: (dir: IdPared) => void;
   onSeleccionarHabitacion: (id: string) => void;
   onActualizarHabitacion: (hab: Habitacion) => void;
   orientacionNorteGrados: number;
@@ -74,31 +76,6 @@ interface TooltipAlzado {
   izqCm: number;
   derCm: number;
   alturaSueloCm?: number;
-}
-
-function calcularCoordsPlantaElementoEnPared(
-  hab: Habitacion,
-  pared: DireccionPared,
-  posicionParedCm: number,
-  anchoElCm: number,
-  fondoCm: number,
-): { x: number; y: number } {
-  switch (pared) {
-    case 'norte':
-      return { x: posicionParedCm, y: 0 };
-    case 'sur':
-      return {
-        x: Math.max(0, redondearCm(hab.anchoCm - posicionParedCm - anchoElCm)),
-        y: Math.max(0, hab.largoCm - fondoCm),
-      };
-    case 'oeste':
-      return {
-        x: 0,
-        y: Math.max(0, redondearCm(hab.largoCm - posicionParedCm - anchoElCm)),
-      };
-    case 'este':
-      return { x: Math.max(0, hab.anchoCm - fondoCm), y: posicionParedCm };
-  }
 }
 
 function resumenAperturaTexto(cfg: {
@@ -543,18 +520,22 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
 
   const datos = useMemo(() => {
     if (!habitacion) return null;
-    const wallLen = longitudParedCm(habitacion, paredActiva);
-    const geom = obtenerSegmentosParedInterior(habitacion, paredActiva, planta.habitaciones);
-    const perfil = obtenerPerfilTechoParedInterior(habitacion, paredActiva);
+    const geomHab = getGeometriaHabitacion(habitacion);
+    const segActivo = obtenerSegmentoParedPorId(habitacion, paredActiva);
+    const wallLen = segActivo.longitudCm;
+    const geom = obtenerSegmentosParedInterior(habitacion, segActivo.id, planta.habitaciones);
+    const perfil = obtenerPerfilTechoParedInterior(habitacion, segActivo.id);
     const maxH = Math.max(habitacion.alturaTechoCm, ...perfil.map((t) => t.alturaCm), 260);
-    const puertas = habitacion.puertas.filter((p) => p.pared === paredActiva);
-    const ventanas = habitacion.ventanas.filter((v) => v.pared === paredActiva);
-    const instalaciones = habitacion.instalaciones.filter((i) => i.pared === paredActiva);
+    const puertas = habitacion.puertas.filter((p) => p.pared === segActivo.id);
+    const ventanas = habitacion.ventanas.filter((v) => v.pared === segActivo.id);
+    const instalaciones = habitacion.instalaciones.filter((i) => i.pared === segActivo.id);
     const instalacionesTecho = habitacion.instalaciones.filter((i) => i.pared === 'techo');
     const elementos = habitacion.elementosArquitectonicos.filter(
-      (e) => e.anclaje === 'pared' && e.pared === paredActiva,
+      (e) => e.anclaje === 'pared' && e.pared === segActivo.id,
     );
     return {
+      geomHab,
+      segActivo,
       wallLen,
       geom,
       perfil,
@@ -579,6 +560,8 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
   }
 
   const {
+    geomHab,
+    segActivo,
     wallLen,
     geom,
     perfil,
@@ -589,7 +572,7 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
     instalacionesTecho,
     elementos,
   } = datos;
-  const pared = habitacion.paredes[paredActiva];
+  const pared = obtenerParedSegura(habitacion, segActivo.id);
 
   const esSeleccionado = (tipo: TipoElementoSeleccionado, id: string) =>
     elementoSeleccionado?.habitacionId === habitacion.id &&
@@ -710,9 +693,9 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
         actual &&
         (actual.posicionParedCm !== nuevaPos || actual.alturaSueloCm !== nuevaAlturaSuelo)
       ) {
-        const coords = calcularCoordsPlantaElementoEnPared(
+        const coords = calcularCoordsElementoEnSegmento(
           habitacion,
-          paredActiva,
+          segActivo.id,
           nuevaPos,
           actual.anchoCm,
           actual.fondoCm,
@@ -860,9 +843,9 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
     } else if (rs.tipo === 'elemento') {
       const actual = habitacion.elementosArquitectonicos.find((el) => el.id === rs.id);
       if (actual) {
-        const coords = calcularCoordsPlantaElementoEnPared(
+        const coords = calcularCoordsElementoEnSegmento(
           habitacion,
-          paredActiva,
+          segActivo.id,
           res.posicionCm,
           res.anchoCm,
           actual.fondoCm,
@@ -1031,21 +1014,24 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {DIRECCIONES_PARED.map((dir) => {
-            const p = habitacion.paredes[dir];
-            const active = dir === paredActiva;
+          {geomHab.segmentosPared.map((seg) => {
+            const p = obtenerParedSegura(habitacion, seg.id);
+            const active = seg.id === segActivo.id;
             return (
               <button
-                key={dir}
+                key={seg.id}
                 type="button"
-                onClick={() => onCambiarPared(dir)}
+                onClick={() => onCambiarPared(seg.id)}
                 className={`min-h-[40px] rounded-lg px-2.5 py-1.5 text-xs font-semibold transition sm:px-3 sm:text-sm ${
                   active
                     ? 'bg-slate-900 text-white shadow-sm'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
-                {etiquetaParedConPosicion(dir, orientacionNorteGrados)}
+                {etiquetaSegmentoConPosicion(seg, orientacionNorteGrados)}
+                <span className={`ml-1 text-[10px] ${active ? 'text-slate-300' : 'text-slate-400'}`}>
+                  ({seg.longitudCm})
+                </span>
                 {p.tipo !== 'tabique' && (
                   <span
                     className={`ml-1.5 rounded px-1 py-0.5 text-[10px] font-bold uppercase ${
@@ -1064,7 +1050,7 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
       {/* Resumen técnico de la pared */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-200 bg-slate-50 px-4 py-1.5 text-xs text-slate-600">
         <span className="font-bold text-slate-900">
-          {etiquetaParedCompleta(paredActiva, orientacionNorteGrados)}
+          {etiquetaSegmentoCompleta(segActivo, orientacionNorteGrados)}
         </span>
         <span>
           Longitud: <strong className="text-slate-900">{wallLen} cm</strong>

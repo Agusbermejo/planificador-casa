@@ -1,5 +1,5 @@
-import { DIRECCIONES_PARED, Habitacion, Planta, ProyectoCasa } from '../types/casa';
-import { calcularAreaBrutaParedCm2 } from './geometria';
+import { Habitacion, Planta, ProyectoCasa } from '../types/casa';
+import { calcularAreaBrutaParedCm2, getGeometriaHabitacion } from './geometria';
 
 export interface SuperficieHabitacion {
   habitacionId: string;
@@ -94,13 +94,14 @@ export function calcularSuperficieHabitacion(
   hab: Habitacion,
   habitacionesPlanta: Habitacion[],
 ): SuperficieHabitacion {
-  const sueloCm2 = hab.anchoCm * hab.largoCm;
+  const geom = getGeometriaHabitacion(hab);
+  const sueloCm2 = geom.areaSueloCm2;
   const techoHorizontalCm2 = hab.esExterior ? 0 : sueloCm2;
   const techoFrentesCm2 = calcularFrentesTechoCm2(hab);
 
   let paredesBrutasCm2 = 0;
-  for (const dir of DIRECCIONES_PARED) {
-    paredesBrutasCm2 += calcularAreaBrutaParedCm2(hab, dir, habitacionesPlanta);
+  for (const seg of geom.segmentosPared) {
+    paredesBrutasCm2 += calcularAreaBrutaParedCm2(hab, seg.id, habitacionesPlanta);
   }
 
   let huecosCm2 = 0;

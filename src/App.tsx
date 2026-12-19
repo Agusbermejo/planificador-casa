@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  DireccionPared,
+  CampoMedidaHabitacion,
   ElementoSeleccionado,
   Habitacion,
+  IdPared,
   ProyectoCasa,
+  SolicitudFocoCampo,
   VistaActiva,
   normalizarProyectoCasa,
 } from './types/casa';
+import { getGeometriaHabitacion } from './utils/geometria';
 import {
   cargarProyectoLocal,
   crearHabitacionNueva,
@@ -29,7 +32,7 @@ export default function App() {
   const [plantaActivaId, setPlantaActivaId] = useState<string>('');
   const [habitacionSeleccionadaId, setHabitacionSeleccionadaId] = useState<string | null>(null);
   const [vistaActiva, setVistaActiva] = useState<VistaActiva>('planta2d');
-  const [paredActiva, setParedActiva] = useState<DireccionPared>('norte');
+  const [paredActiva, setParedActiva] = useState<IdPared>('norte');
   const [editorMovilAbierto, setEditorMovilAbierto] = useState(false);
   const [errorImportacion, setErrorImportacion] = useState<string | null>(null);
   const [avisoToast, setAvisoToast] = useState<string | null>(null);
@@ -37,6 +40,7 @@ export default function App() {
   const [elementoSeleccionado, setElementoSeleccionado] = useState<ElementoSeleccionado | null>(
     null,
   );
+  const [focoCampo, setFocoCampo] = useState<SolicitudFocoCampo | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -73,7 +77,13 @@ export default function App() {
     } else if (!habitacionSeleccionada && habitacionSeleccionadaId !== null) {
       setHabitacionSeleccionadaId(null);
     }
-  }, [habitacionSeleccionada, habitacionSeleccionadaId]);
+    if (habitacionSeleccionada) {
+      const segs = getGeometriaHabitacion(habitacionSeleccionada).segmentosPared;
+      if (!segs.some((s) => s.id === paredActiva)) {
+        setParedActiva(segs[0]?.id ?? 'norte');
+      }
+    }
+  }, [habitacionSeleccionada, habitacionSeleccionadaId, paredActiva]);
 
   const mostrarToast = (msg: string) => {
     setAvisoToast(msg);
@@ -138,6 +148,14 @@ export default function App() {
   const handleSeleccionarHabitacion = (id: string) => {
     setHabitacionSeleccionadaId(id);
     setElementoSeleccionado((prev) => (prev && prev.habitacionId === id ? prev : null));
+  };
+
+  const handleEnfocarMedida = (habitacionId: string, campo: CampoMedidaHabitacion) => {
+    handleSeleccionarHabitacion(habitacionId);
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setEditorMovilAbierto(true);
+    }
+    setFocoCampo({ habitacionId, campo, ts: Date.now() });
   };
 
   const handleInicioInteraccion = () => {
@@ -272,6 +290,7 @@ export default function App() {
               orientacionNorteGrados={orientacionNorteGrados}
               elementoSeleccionado={elementoSeleccionado}
               onSeleccionarElemento={setElementoSeleccionado}
+              focoCampo={focoCampo}
               onSeleccionarHabitacion={handleSeleccionarHabitacion}
               onActualizarHabitacion={handleActualizarHabitacion}
               onAnadirHabitacion={handleAnadirHabitacion}
@@ -319,6 +338,7 @@ export default function App() {
               onCambiarOrientacion={handleCambiarOrientacion}
               elementoSeleccionado={elementoSeleccionado}
               onSeleccionarElemento={setElementoSeleccionado}
+              onEnfocarMedida={handleEnfocarMedida}
               onInicioInteraccion={handleInicioInteraccion}
               onFinInteraccion={handleFinInteraccion}
             />
