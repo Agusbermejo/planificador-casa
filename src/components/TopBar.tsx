@@ -32,7 +32,7 @@ const PESTAÑAS: { id: VistaActiva; etiqueta: string; icono: React.ReactNode }[]
   { id: 'planta2d', etiqueta: 'Planta 2D', icono: <LayoutGrid className="h-4 w-4" /> },
   { id: 'alzado', etiqueta: 'Alzado de Pared', icono: <PanelLeft className="h-4 w-4" /> },
   { id: 'superficies', etiqueta: 'Superficies', icono: <Calculator className="h-4 w-4" /> },
-  { id: 'vista3d', etiqueta: '3D (Próximamente)', icono: <Box className="h-4 w-4" /> },
+  { id: 'vista3d', etiqueta: 'Vista 3D', icono: <Box className="h-4 w-4" /> },
 ];
 
 export const TopBar: React.FC<TopBarProps> = ({

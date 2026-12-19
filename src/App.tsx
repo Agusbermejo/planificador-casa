@@ -25,7 +25,7 @@ import { Planta2DView } from './components/Planta2DView';
 import { AlzadoParedView } from './components/AlzadoParedView';
 import { RoomEditorPanel } from './components/RoomEditorPanel';
 import { SuperficiesView } from './components/SuperficiesView';
-import { Vista3DPlaceholder } from './components/Vista3DPlaceholder';
+import { Vista3DView } from './components/Vista3DView';
 
 const MAX_HISTORIAL_UNDO = 20;
 
@@ -321,6 +321,12 @@ export default function App() {
     setVistaActiva('planta2d');
   };
 
+  const handleSeleccionarPlantaYHabitacion = (plantaId: string, habId: string) => {
+    setPlantaActivaId(plantaId);
+    setHabitacionSeleccionadaId(habId);
+    setElementoSeleccionado(null);
+  };
+
   const inputArchivoOculto = (
     <input
       ref={fileInputRef}
@@ -344,7 +350,8 @@ export default function App() {
     );
   }
 
-  const mostrarPanelEditor = vistaActiva === 'planta2d' || vistaActiva === 'alzado';
+  const mostrarPanelEditor =
+    vistaActiva === 'planta2d' || vistaActiva === 'alzado' || vistaActiva === 'vista3d';
   const orientacionNorteGrados = normalizarGrados(proyecto.orientacionNorteGrados ?? 0);
 
   return (
@@ -469,7 +476,16 @@ export default function App() {
           {vistaActiva === 'superficies' && (
             <SuperficiesView proyecto={proyecto} onIrAHabitacion={handleIrAHabitacion} />
           )}
-          {vistaActiva === 'vista3d' && <Vista3DPlaceholder proyecto={proyecto} />}
+          {vistaActiva === 'vista3d' && (
+            <Vista3DView
+              proyecto={proyecto}
+              plantaActiva={plantaActiva}
+              habitacionSeleccionada={habitacionSeleccionada}
+              orientacionNorteGrados={orientacionNorteGrados}
+              onSeleccionarHabitacion={handleSeleccionarHabitacion}
+              onSeleccionarPlantaYHabitacion={handleSeleccionarPlantaYHabitacion}
+            />
+          )}
         </main>
       </div>
 

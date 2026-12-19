@@ -33,6 +33,12 @@ export function normalizarGrados(grados: number): number {
   return ((Math.round(grados) % 360) + 360) % 360;
 }
 
+export function rumboDesdeGrados(grados: number): RumboCardinal8 {
+  const norm = normalizarGrados(grados);
+  const indice = Math.round(norm / 45) % 8;
+  return RUMBOS_8[indice];
+}
+
 /**
  * Traduce una clave interna de pared (norte/este/sur/oeste) a su rumbo real en 8 rumbos
  * según orientacionNorteGrados (0° = Norte arriba, 90° = derecha, 180° = abajo, 270° = izquierda).

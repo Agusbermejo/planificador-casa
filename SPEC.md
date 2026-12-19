@@ -134,3 +134,20 @@ La aplicación incorpora un módulo de cálculo automático de superficies en ti
   - En `largoCm`: borde **Inferior** (por defecto, `y` fijo) o **Superior** (borde inferior fijo, `y` ajustado en `-delta`).
 - **Modo «Mover habitaciones» en Planta 2D:** desactivado por defecto; al activarlo permite arrastrar cualquier estancia con imán magnético automático (`<= 12 cm`) contra muros y esquinas de otras habitaciones, mostrando líneas guía discontinuas finas y redondeando a `1 cm` entero, sin interferir con el arrastre de puertas/ventanas cuando está desactivado.
 - **Historial «Deshacer» (`Ctrl+Z`):** botón siempre accesible en la barra superior con los últimos **20 cambios** de la sesión para revertir al instante cualquier ajuste de medidas o posición.
+
+---
+
+## 10. Vista 3D en tiempo real (Three.js)
+
+- **Motor directo sin wrappers:** construida con `three` y `OrbitControls`, sincronizada en vivo con el estado de la aplicación y con el Panel Editor izquierdo (sin reiniciar la cámara al editar medidas, colores o elementos).
+- **Escala y geometría arquitectónica (`1 unidad = 1 metro = cm / 100`):**
+  - Suelos y forjados (`25 cm`) mediante `THREE.Shape` desde `getGeometriaHabitacion(hab)` (4 vértices rectangulares o 6 en L sin líneas internas), diferenciando zonas `esExterior: true` (sin techo y con petos bajos donde no existan huecos altos).
+  - Paredes perimetrales (4 o 6 segmentos) extruidas con huecos perforados reales (puertas contorneadas hasta el suelo y ventanas perforadas con `THREE.Path`), respetando colores por pared y tipos `tabique`, `parcial` y `abierta`.
+  - Techos principales a `alturaTechoCm` y falsos techos `zonasTecho` como volúmenes reales descolgados, con control rápido **Ocultos / Semitransparentes / Visibles**.
+  - Puertas y ventanas con marcos, cristal semitransparente que deja pasar la luz solar, hojas según `tipoApertura`, `sentidoApertura`, `ladoBisagra` y `deslizamientoCorredera` e interruptor **«Abrir puertas»** (`0°` / `45°` / corredera).
+  - Elementos arquitectónicos a escala y visualización opcional de instalaciones eléctricas (**«Mostrar instalaciones»**).
+- **Alcance, cámara e iluminación solar:**
+  - **Planta activa** vs **Casa completa (3 plantas)** con forjados de `25 cm` y control **«Separar plantas»** (vista explotada vertical).
+  - **Modo Maqueta (Órbita)** y **Vista Interior** a altura de ojos (`170 cm`, activando techos visibles automáticamente y giro 360°), con raycasting táctil/ratón (`< 6 px`) para seleccionar habitaciones.
+  - **Luz solar real** (`DirectionalLight` con sombras suaves + luz hemisférica/ambiental) conectada a `orientacionNorteGrados`, con panel plegable de hora (`7:00`–`21:00`) y época (`Invierno` / `Prim.–Otoño` / `Verano`).
+- **Rendimiento iPad/iPhone:** `renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))`, `touch-action: none`, `ResizeObserver` y liberación recursiva con `.dispose()` de geometrías, materiales, controles y renderer al actualizar o desmontar.

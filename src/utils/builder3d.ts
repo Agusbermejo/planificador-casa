@@ -1,0 +1,886 @@
+import * as THREE from 'three';
+import {
+  ElementoArquitectonico,
+  Habitacion,
+  InstalacionElectrica,
+  Planta,
+  ProyectoCasa,
+  Puerta,
+  TipoElementoArquitectonico,
+  TipoInstalacion,
+  Ventana,
+  obtenerParedSegura,
+  resolverAperturaPuerta,
+  resolverAperturaVentana,
+  resolverTamanoInstalacion,
+} from '../types/casa';
+import {
+  SegmentoPared,
+  elementoEsVerticalEnPlanta,
+  getGeometriaHabitacion,
+  obtenerSegmentosParedInterior,
+} from './geometria';
+
+export type Alcance3D = 'planta' | 'casa';
+export type ModoTechos3D = 'ocultos' | 'semitransparentes' | 'visibles';
+
+export interface OpcionesEscena3D {
+  alcance: Alcance3D;
+  plantaActivaId: string;
+  habitacionSeleccionadaId: string | null;
+  modoTechos: ModoTechos3D;
+  puertasAbiertas: boolean;
+  mostrarInstalaciones: boolean;
+  separacionPlantasM: number;
+}
+
+export interface ElevacionPlanta3D {
+  plantaId: string;
+  yBaseM: number;
+  alturaLibreM: number;
+}
+
+export interface ResultadoEscena3D {
+  root: THREE.Group;
+  interactables: THREE.Object3D[];
+  bounds: THREE.Box3;
+  center: THREE.Vector3;
+  elevacionesPorPlanta: Map<string, ElevacionPlanta3D>;
+}
+
+const CM_TO_M = 0.01;
+/** Cada habitación extruye 6 cm hacia su propio interior => 12 cm de tabique limpio entre vecinas sin z-fighting */
+const GROSOR_PARED_M = 0.06;
+const GROSOR_SUELO_M = 0.04;
+const GROSOR_FORJADO_TOTAL_M = 0.25;
+const GROSOR_TECHO_M = 0.03;
+const ALTURA_PETO_EXTERIOR_CM = 115;
+
+const COLORES_ELEMENTO_3D: Record<TipoElementoArquitectonico, string> = {
+  pilar: '#e2e8f0',
+  mocheta: '#e5e7eb',
+  viga: '#cbd5e1',
+  armario_empotrado: '#d8c3a5',
+  radiador: '#f8fafc',
+  aire_acondicionado: '#f1f5f9',
+  escalera: '#cbd5e1',
+  otro: '#cbd5e1',
+};
+
+const COLORES_INSTALACION_3D: Record<TipoInstalacion, string> = {
+  enchufe: '#2563eb',
+  interruptor: '#d97706',
+  punto_luz: '#eab308',
+  toma_tv: '#7c3aed',
+  toma_red: '#0891b2',
+  termostato: '#059669',
+  otro: '#475569',
+};
+
+function colorSeguro(hex: string | undefined, fallback: string): THREE.Color {
+  try {
+    if (hex && /^#[0-9a-fA-F]{3,8}$/.test(hex.trim())) {
+      return new THREE.Color(hex.trim());
+    }
+  } catch {
+    // usar fallback
+  }
+  return new THREE.Color(fallback);
+}
+
+/**
+ * Crea un THREE.Shape en el plano XY local tal que al rotarlo -PI/2 sobre X,
+ * cada vértice (vx, vy) en cm del plano 2D cae exactamente en (vx/100, 0, +vy/100) en 3D
+ * y la extrusión +Z apunta hacia +Y (arriba).
+ */
+function crearShapeDesdePoligono2D(hab: Habitacion): THREE.Shape {
+  const { vertices } = getGeometriaHabitacion(hab);
+  const shape = new THREE.Shape();
+  vertices.forEach((v, i) => {
+    const sx = v.x * CM_TO_M;
+    const sy = -v.y * CM_TO_M;
+    if (i === 0) shape.moveTo(sx, sy);
+    else shape.lineTo(sx, sy);
+  });
+  shape.closePath();
+  return shape;
+}
+
+/**
+ * Calcula las cotas verticales de cada planta (en metros) apilando las plantas por `orden`
+ * con sus alturas reales + 25 cm de forjado + separación explotada opcional.
+ */
+export function calcularElevacionesPlantas3D(
+  proyecto: ProyectoCasa,
+  separacionPlantasM: number,
+): Map<string, ElevacionPlanta3D> {
+  const ordenadas = [...proyecto.plantas].sort((a, b) => a.orden - b.orden);
+  const mapa = new Map<string, ElevacionPlanta3D>();
+  let yActual = 0;
+
+  for (const planta of ordenadas) {
+    const interiores = planta.habitaciones.filter((h) => !h.esExterior);
+    const maxTechoCm =
+      interiores.length > 0
+        ? Math.max(...interiores.map((h) => h.alturaTechoCm))
+        : planta.alturaTechoDefectoCm || 260;
+    const alturaLibreM = Math.max(2.0, maxTechoCm * CM_TO_M);
+    mapa.set(planta.id, {
+      plantaId: planta.id,
+      yBaseM: Math.round(yActual * 1000) / 1000,
+      alturaLibreM,
+    });
+    yActual += alturaLibreM + GROSOR_FORJADO_TOTAL_M + Math.max(0, separacionPlantasM);
+  }
+
+  return mapa;
+}
+
+interface IntervaloPuerta {
+  x0: number;
+  x1: number;
+  h: number;
+}
+
+function fusionarIntervalosPuerta(puertas: IntervaloPuerta[]): IntervaloPuerta[] {
+  if (puertas.length <= 1) return puertas;
+  const ordenadas = [...puertas].sort((a, b) => a.x0 - b.x0);
+  const res: IntervaloPuerta[] = [ordenadas[0]];
+  for (let i = 1; i < ordenadas.length; i++) {
+    const prev = res[res.length - 1];
+    const cur = ordenadas[i];
+    if (cur.x0 <= prev.x1 + 0.015) {
+      prev.x1 = Math.max(prev.x1, cur.x1);
+      prev.h = Math.max(prev.h, cur.h);
+    } else {
+      res.push({ ...cur });
+    }
+  }
+  return res;
+}
+
+function construirMallaParedTramo(
+  t0: number,
+  t1: number,
+  alturaM: number,
+  puertasTramo: Puerta[],
+  ventanasTramo: Ventana[],
+  colorHex: string,
+  plantaId: string,
+  habId: string,
+): THREE.Mesh | null {
+  const largoTramo = t1 - t0;
+  if (largoTramo < 0.04 || alturaM < 0.1) return null;
+
+  const margen = 0.015;
+  const puertasRecortadas: IntervaloPuerta[] = [];
+  for (const p of puertasTramo) {
+    const px0 = Math.max(t0 + margen, p.posicionCm * CM_TO_M);
+    const px1 = Math.min(t1 - margen, (p.posicionCm + p.anchoCm) * CM_TO_M);
+    const ph = Math.min(alturaM - 0.02, p.altoCm * CM_TO_M);
+    if (px1 - px0 > 0.05 && ph > 0.2) {
+      puertasRecortadas.push({ x0: px0, x1: px1, h: ph });
+    }
+  }
+  const puertasLimpias = fusionarIntervalosPuerta(puertasRecortadas);
+
+  // Trazar contorno exterior del tramo subiendo alrededor de cada puerta (evita tiras en y=0 y errores Earcut)
+  const shape = new THREE.Shape();
+  shape.moveTo(t0, 0);
+  for (const p of puertasLimpias) {
+    shape.lineTo(p.x0, 0);
+    shape.lineTo(p.x0, p.h);
+    shape.lineTo(p.x1, p.h);
+    shape.lineTo(p.x1, 0);
+  }
+  shape.lineTo(t1, 0);
+  shape.lineTo(t1, alturaM);
+  shape.lineTo(t0, alturaM);
+  shape.closePath();
+
+  // Perforar ventanas como holes reales (THREE.Path)
+  for (const v of ventanasTramo) {
+    const vx0 = Math.max(t0 + margen, v.posicionCm * CM_TO_M);
+    const vx1 = Math.min(t1 - margen, (v.posicionCm + v.anchoCm) * CM_TO_M);
+    const vy0 = Math.max(0.02, v.alturaSueloCm * CM_TO_M);
+    const vy1 = Math.min(alturaM - 0.02, (v.alturaSueloCm + v.altoCm) * CM_TO_M);
+    if (vx1 - vx0 < 0.05 || vy1 - vy0 < 0.05) continue;
+
+    // Evitar colisión de hole con puertas del mismo tramo
+    const chocaPuerta = puertasLimpias.some(
+      (p) => vx0 < p.x1 + 0.01 && vx1 > p.x0 - 0.01 && vy0 < p.h + 0.01,
+    );
+    if (chocaPuerta) continue;
+
+    const hole = new THREE.Path();
+    hole.moveTo(vx0, vy0);
+    hole.lineTo(vx0, vy1);
+    hole.lineTo(vx1, vy1);
+    hole.lineTo(vx1, vy0);
+    hole.closePath();
+    shape.holes.push(hole);
+  }
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: GROSOR_PARED_M,
+    bevelEnabled: false,
+  });
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: colorSeguro(colorHex, '#F5F5F0'),
+    roughness: 0.88,
+    metalness: 0.02,
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.userData = { habitacionId: habId, plantaId };
+  return mesh;
+}
+
+function construirVentana3D(v: Ventana, alturaParedM: number): THREE.Group {
+  const grp = new THREE.Group();
+  const w = Math.max(0.2, v.anchoCm * CM_TO_M);
+  const y0 = Math.max(0.01, v.alturaSueloCm * CM_TO_M);
+  const h = Math.max(0.2, Math.min(alturaParedM - y0 - 0.01, v.altoCm * CM_TO_M));
+  const x0 = v.posicionCm * CM_TO_M;
+  const marco = Math.min(0.045, w * 0.12, h * 0.12);
+  const fondo = GROSOR_PARED_M + 0.012;
+  const zCentro = GROSOR_PARED_M / 2;
+
+  const matMarco = new THREE.MeshStandardMaterial({
+    color: '#cbd5e1',
+    roughness: 0.45,
+    metalness: 0.15,
+  });
+
+  // 4 listones del marco
+  const addBar = (bw: number, bh: number, bd: number, cx: number, cy: number, cz = zCentro) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), matMarco);
+    m.position.set(cx, cy, cz);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    grp.add(m);
+  };
+
+  addBar(w, marco, fondo, x0 + w / 2, y0 + marco / 2);
+  addBar(w, marco, fondo, x0 + w / 2, y0 + h - marco / 2);
+  addBar(marco, Math.max(0.05, h - marco * 2), fondo, x0 + marco / 2, y0 + h / 2);
+  addBar(marco, Math.max(0.05, h - marco * 2), fondo, x0 + w - marco / 2, y0 + h / 2);
+
+  const ap = resolverAperturaVentana(v);
+  const innerW = Math.max(0.08, w - marco * 2);
+  const innerH = Math.max(0.08, h - marco * 2);
+
+  if (ap.tipoApertura === 'doble_hoja' || ap.tipoApertura === 'corredera') {
+    addBar(marco * 0.7, innerH, fondo * 0.7, x0 + w / 2, y0 + h / 2);
+  }
+
+  // Cristal semitransparente que deja pasar la luz solar (castShadow = false)
+  const matCristal = new THREE.MeshStandardMaterial({
+    color: '#bae6fd',
+    transparent: true,
+    opacity: 0.28,
+    roughness: 0.08,
+    metalness: 0.12,
+    depthWrite: false,
+  });
+
+  if (ap.tipoApertura === 'corredera') {
+    const pW = innerW * 0.52;
+    const g1 = new THREE.Mesh(new THREE.BoxGeometry(pW, innerH, 0.01), matCristal);
+    g1.position.set(x0 + marco + pW / 2, y0 + h / 2, zCentro - 0.01);
+    const g2 = new THREE.Mesh(new THREE.BoxGeometry(pW, innerH, 0.01), matCristal);
+    g2.position.set(x0 + w - marco - pW / 2, y0 + h / 2, zCentro + 0.01);
+    grp.add(g1, g2);
+  } else {
+    const glass = new THREE.Mesh(new THREE.BoxGeometry(innerW, innerH, 0.012), matCristal);
+    glass.position.set(x0 + w / 2, y0 + h / 2, zCentro);
+    grp.add(glass);
+  }
+
+  return grp;
+}
+
+function construirPuerta3D(p: Puerta, alturaParedM: number, puertasAbiertas: boolean): THREE.Group {
+  const grp = new THREE.Group();
+  const w = Math.max(0.35, p.anchoCm * CM_TO_M);
+  const h = Math.max(0.5, Math.min(alturaParedM - 0.01, p.altoCm * CM_TO_M));
+  const x0 = p.posicionCm * CM_TO_M;
+  const marco = Math.min(0.045, w * 0.1);
+  const fondo = GROSOR_PARED_M + 0.014;
+  const zCentro = GROSOR_PARED_M / 2;
+
+  const ap = resolverAperturaPuerta(p);
+  const esCristalera = ap.tipoApertura === 'corredera' && w >= 1.35;
+
+  const matMarco = new THREE.MeshStandardMaterial({
+    color: esCristalera ? '#94a3b8' : '#e7dfd3',
+    roughness: 0.55,
+    metalness: esCristalera ? 0.2 : 0.04,
+  });
+
+  // Marco de 3 piezas (jambas + dintel)
+  const jambaH = Math.max(0.2, h - marco);
+  const jIzq = new THREE.Mesh(new THREE.BoxGeometry(marco, jambaH, fondo), matMarco);
+  jIzq.position.set(x0 + marco / 2, jambaH / 2, zCentro);
+  jIzq.castShadow = true;
+  jIzq.receiveShadow = true;
+
+  const jDer = new THREE.Mesh(new THREE.BoxGeometry(marco, jambaH, fondo), matMarco);
+  jDer.position.set(x0 + w - marco / 2, jambaH / 2, zCentro);
+  jDer.castShadow = true;
+  jDer.receiveShadow = true;
+
+  const dintel = new THREE.Mesh(new THREE.BoxGeometry(w, marco, fondo), matMarco);
+  dintel.position.set(x0 + w / 2, h - marco / 2, zCentro);
+  dintel.castShadow = true;
+  dintel.receiveShadow = true;
+
+  grp.add(jIzq, jDer, dintel);
+
+  const innerW = Math.max(0.2, w - marco * 2);
+  const innerH = Math.max(0.4, h - marco - 0.008);
+  const grosorHoja = 0.036;
+
+  const matHoja = new THREE.MeshStandardMaterial({
+    color: esCristalera ? '#cbd5e1' : '#d6c1a3',
+    roughness: 0.62,
+    metalness: 0.05,
+  });
+  const matManilla = new THREE.MeshStandardMaterial({
+    color: '#64748b',
+    roughness: 0.3,
+    metalness: 0.75,
+  });
+
+  const crearPanelHoja = (panelW: number, manillaEnDerecha: boolean): THREE.Group => {
+    const panel = new THREE.Group();
+    if (esCristalera) {
+      // Hoja acristalada con bastidor fino (ideal para balconeras/correderas de terraza)
+      const b = 0.05;
+      const top = new THREE.Mesh(new THREE.BoxGeometry(panelW, b, grosorHoja), matHoja);
+      top.position.set(0, innerH / 2 - b / 2, 0);
+      const bot = new THREE.Mesh(new THREE.BoxGeometry(panelW, b * 1.4, grosorHoja), matHoja);
+      bot.position.set(0, -innerH / 2 + b * 0.7, 0);
+      const left = new THREE.Mesh(new THREE.BoxGeometry(b, innerH, grosorHoja), matHoja);
+      left.position.set(-panelW / 2 + b / 2, 0, 0);
+      const right = new THREE.Mesh(new THREE.BoxGeometry(b, innerH, grosorHoja), matHoja);
+      right.position.set(panelW / 2 - b / 2, 0, 0);
+      const glassMat = new THREE.MeshStandardMaterial({
+        color: '#bae6fd',
+        transparent: true,
+        opacity: 0.26,
+        roughness: 0.08,
+        depthWrite: false,
+      });
+      const glass = new THREE.Mesh(
+        new THREE.BoxGeometry(Math.max(0.05, panelW - b * 2), Math.max(0.1, innerH - b * 2.4), 0.01),
+        glassMat,
+      );
+      panel.add(top, bot, left, right, glass);
+    } else {
+      const hoja = new THREE.Mesh(new THREE.BoxGeometry(panelW, innerH, grosorHoja), matHoja);
+      hoja.castShadow = true;
+      hoja.receiveShadow = true;
+      panel.add(hoja);
+    }
+
+    // Manilla discreta a 100 cm del suelo
+    const manillaX = manillaEnDerecha ? panelW / 2 - 0.07 : -panelW / 2 + 0.07;
+    const manillaY = Math.min(innerH / 2 - 0.15, 1.0 - innerH / 2);
+    const manilla = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.022, grosorHoja + 0.045), matManilla);
+    manilla.position.set(manillaX, manillaY, 0);
+    panel.add(manilla);
+
+    return panel;
+  };
+
+  const anguloRad = puertasAbiertas ? Math.PI / 4 : 0; // 45° entreabierta
+
+  if (ap.tipoApertura === 'corredera') {
+    const hojaW = innerW * 0.52;
+    const desl = puertasAbiertas ? innerW * 0.36 : 0;
+    const dirIzq = ap.deslizamientoCorredera === 'derecha' ? 0 : desl;
+    const dirDer = ap.deslizamientoCorredera === 'izquierda' ? 0 : desl;
+
+    const p1 = crearPanelHoja(hojaW, true);
+    p1.position.set(
+      x0 + marco + hojaW / 2 + (ap.deslizamientoCorredera === 'izquierda' ? dirIzq : 0),
+      innerH / 2 + 0.004,
+      zCentro - 0.012,
+    );
+
+    const p2 = crearPanelHoja(hojaW, false);
+    p2.position.set(
+      x0 + w - marco - hojaW / 2 - (ap.deslizamientoCorredera === 'derecha' ? dirDer : 0),
+      innerH / 2 + 0.004,
+      zCentro + 0.012,
+    );
+
+    if (ap.deslizamientoCorredera === 'doble' && puertasAbiertas) {
+      p1.position.x = x0 + marco + hojaW / 2 - desl * 0.45;
+      p2.position.x = x0 + w - marco - hojaW / 2 + desl * 0.45;
+    }
+
+    grp.add(p1, p2);
+  } else if (ap.tipoApertura === 'doble_hoja') {
+    const halfW = innerW / 2 - 0.004;
+    const rotIzq = ap.sentidoApertura === 'interior' ? -anguloRad : anguloRad;
+    const rotDer = ap.sentidoApertura === 'interior' ? anguloRad : -anguloRad;
+
+    const pivIzq = new THREE.Group();
+    pivIzq.position.set(x0 + marco, innerH / 2 + 0.004, zCentro);
+    const panelIzq = crearPanelHoja(halfW, true);
+    panelIzq.position.set(halfW / 2, 0, 0);
+    pivIzq.add(panelIzq);
+    pivIzq.rotation.y = rotIzq;
+
+    const pivDer = new THREE.Group();
+    pivDer.position.set(x0 + w - marco, innerH / 2 + 0.004, zCentro);
+    const panelDer = crearPanelHoja(halfW, false);
+    panelDer.position.set(-halfW / 2, 0, 0);
+    pivDer.add(panelDer);
+    pivDer.rotation.y = rotDer;
+
+    grp.add(pivIzq, pivDer);
+  } else {
+    // 1 hoja abatible respetando ladoBisagra y sentidoApertura
+    const piv = new THREE.Group();
+    if (ap.ladoBisagra === 'izquierda') {
+      piv.position.set(x0 + marco, innerH / 2 + 0.004, zCentro);
+      const panel = crearPanelHoja(innerW, true);
+      panel.position.set(innerW / 2, 0, 0);
+      piv.add(panel);
+      // En local +Z interior: rotY negativo gira +X hacia +Z; positivo gira +X hacia -Z
+      piv.rotation.y = ap.sentidoApertura === 'interior' ? -anguloRad : anguloRad;
+    } else {
+      piv.position.set(x0 + w - marco, innerH / 2 + 0.004, zCentro);
+      const panel = crearPanelHoja(innerW, false);
+      panel.position.set(-innerW / 2, 0, 0);
+      piv.add(panel);
+      // En local +Z interior: rotY positivo gira -X hacia +Z; negativo gira -X hacia -Z
+      piv.rotation.y = ap.sentidoApertura === 'interior' ? anguloRad : -anguloRad;
+    }
+    grp.add(piv);
+  }
+
+  return grp;
+}
+
+function construirElemento3D(
+  hab: Habitacion,
+  el: ElementoArquitectonico,
+  yBaseM: number,
+  plantaId: string,
+): THREE.Group {
+  const grp = new THREE.Group();
+  const isV = elementoEsVerticalEnPlanta(hab, el);
+  const dimX = Math.max(0.05, (isV ? el.fondoCm : el.anchoCm) * CM_TO_M);
+  const dimZ = Math.max(0.05, (isV ? el.anchoCm : el.fondoCm) * CM_TO_M);
+  const dimY = Math.max(0.05, el.altoCm * CM_TO_M);
+
+  const cx = (hab.x + el.x) * CM_TO_M + dimX / 2;
+  const cy = yBaseM + el.alturaSueloCm * CM_TO_M + dimY / 2;
+  const cz = (hab.y + el.y) * CM_TO_M + dimZ / 2;
+
+  const baseColor = COLORES_ELEMENTO_3D[el.tipo] ?? '#cbd5e1';
+  const mat = new THREE.MeshStandardMaterial({
+    color: baseColor,
+    roughness: el.tipo === 'armario_empotrado' ? 0.68 : 0.78,
+    metalness: el.tipo === 'radiador' || el.tipo === 'aire_acondicionado' ? 0.2 : 0.03,
+  });
+
+  if (el.tipo === 'escalera') {
+    // Peldaños escalonados discretos a lo largo del eje más largo
+    const numPeldanos = 10;
+    const largoEnX = dimX >= dimZ;
+    for (let i = 0; i < numPeldanos; i++) {
+      const frac = (i + 1) / numPeldanos;
+      const pH = dimY * frac;
+      const pasoX = largoEnX ? dimX / numPeldanos : dimX;
+      const pasoZ = largoEnX ? dimZ : dimZ / numPeldanos;
+      const m = new THREE.Mesh(new THREE.BoxGeometry(pasoX, pH, pasoZ), mat);
+      const px = largoEnX
+        ? (hab.x + el.x) * CM_TO_M + pasoX * (i + 0.5)
+        : cx;
+      const pz = largoEnX
+        ? cz
+        : (hab.y + el.y) * CM_TO_M + pasoZ * (i + 0.5);
+      m.position.set(px, yBaseM + el.alturaSueloCm * CM_TO_M + pH / 2, pz);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      m.userData = { habitacionId: hab.id, plantaId };
+      grp.add(m);
+    }
+    return grp;
+  }
+
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(dimX, dimY, dimZ), mat);
+  mesh.position.set(cx, cy, cz);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.userData = { habitacionId: hab.id, plantaId };
+  grp.add(mesh);
+
+  // Detalle sutil de junta vertical en armarios empotrados
+  if (el.tipo === 'armario_empotrado') {
+    const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(dimX, dimY, dimZ));
+    const lineMat = new THREE.LineBasicMaterial({ color: '#9a8468', transparent: true, opacity: 0.5 });
+    const wire = new THREE.LineSegments(edges, lineMat);
+    wire.position.set(cx, cy, cz);
+    grp.add(wire);
+  }
+
+  return grp;
+}
+
+function construirInstalacionPared3D(inst: InstalacionElectrica): THREE.Group {
+  const grp = new THREE.Group();
+  const { anchoCm, altoCm } = resolverTamanoInstalacion(inst);
+  const w = Math.max(0.05, anchoCm * CM_TO_M);
+  const h = Math.max(0.05, altoCm * CM_TO_M);
+  const x = inst.posicionCm * CM_TO_M;
+  const y = inst.alturaSueloCm * CM_TO_M;
+
+  const placa = new THREE.Mesh(
+    new THREE.BoxGeometry(w, h, 0.014),
+    new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.4 }),
+  );
+  placa.position.set(x, y, GROSOR_PARED_M + 0.007);
+
+  const centro = new THREE.Mesh(
+    new THREE.BoxGeometry(w * 0.55, h * 0.55, 0.006),
+    new THREE.MeshStandardMaterial({
+      color: COLORES_INSTALACION_3D[inst.tipo] ?? '#334155',
+      roughness: 0.35,
+    }),
+  );
+  centro.position.set(x, y, GROSOR_PARED_M + 0.015);
+
+  grp.add(placa, centro);
+  return grp;
+}
+
+function construirTechoYZonas3D(
+  hab: Habitacion,
+  yBaseM: number,
+  modoTechos: ModoTechos3D,
+): THREE.Group | null {
+  if (hab.esExterior || modoTechos === 'ocultos') return null;
+
+  const grp = new THREE.Group();
+  const semi = modoTechos === 'semitransparentes';
+  const matTecho = new THREE.MeshStandardMaterial({
+    color: colorSeguro(hab.techoColorHex, '#FFFFFF'),
+    roughness: 0.9,
+    metalness: 0.01,
+    transparent: semi,
+    opacity: semi ? 0.32 : 1,
+    depthWrite: !semi,
+    side: THREE.DoubleSide,
+  });
+
+  const shape = crearShapeDesdePoligono2D(hab);
+  const geoTecho = new THREE.ExtrudeGeometry(shape, {
+    depth: GROSOR_TECHO_M,
+    bevelEnabled: false,
+  });
+  const meshTecho = new THREE.Mesh(geoTecho, matTecho);
+  meshTecho.rotation.x = -Math.PI / 2;
+  meshTecho.position.y = yBaseM + hab.alturaTechoCm * CM_TO_M;
+  meshTecho.receiveShadow = !semi;
+  meshTecho.castShadow = !semi;
+  grp.add(meshTecho);
+
+  // Falsos techos / desniveles (zonasTecho) como volúmenes reales descolgados
+  for (const z of hab.zonasTecho) {
+    const diffCm = hab.alturaTechoCm - z.alturaCm;
+    if (Math.abs(diffCm) < 1) continue;
+    const zW = Math.max(0.05, z.anchoCm * CM_TO_M);
+    const zL = Math.max(0.05, z.largoCm * CM_TO_M);
+    const zH = Math.abs(diffCm) * CM_TO_M;
+
+    const matZona = new THREE.MeshStandardMaterial({
+      color: colorSeguro(z.colorHex, hab.techoColorHex || '#F1F5F9'),
+      roughness: 0.85,
+      metalness: 0.02,
+      transparent: semi,
+      opacity: semi ? 0.42 : 1,
+      depthWrite: !semi,
+    });
+
+    const box = new THREE.Mesh(new THREE.BoxGeometry(zW, zH, zL), matZona);
+    const cx = (hab.x + z.x + z.anchoCm / 2) * CM_TO_M;
+    const cz = (hab.y + z.y + z.largoCm / 2) * CM_TO_M;
+    const cy =
+      diffCm > 0
+        ? yBaseM + z.alturaCm * CM_TO_M + zH / 2
+        : yBaseM + hab.alturaTechoCm * CM_TO_M + zH / 2;
+    box.position.set(cx, cy, cz);
+    box.castShadow = !semi;
+    box.receiveShadow = !semi;
+    grp.add(box);
+  }
+
+  return grp;
+}
+
+function construirHabitacion3D(
+  hab: Habitacion,
+  planta: Planta,
+  yBaseM: number,
+  opciones: OpcionesEscena3D,
+  interactables: THREE.Object3D[],
+): THREE.Group {
+  const habGroup = new THREE.Group();
+  habGroup.name = `hab-${hab.id}`;
+  const seleccionada = hab.id === opciones.habitacionSeleccionadaId;
+  const geom = getGeometriaHabitacion(hab);
+
+  // 1. Suelo (THREE.Shape desde vértices reales — 4 en rectangular, 6 en L sin líneas internas)
+  const floorShape = crearShapeDesdePoligono2D(hab);
+  const floorGeo = new THREE.ExtrudeGeometry(floorShape, {
+    depth: GROSOR_SUELO_M,
+    bevelEnabled: false,
+  });
+
+  const floorColor = hab.esExterior
+    ? colorSeguro(hab.sueloColorHex, '#d6c6b2')
+    : colorSeguro(hab.sueloColorHex, '#D8C8B8');
+
+  const floorMat = new THREE.MeshStandardMaterial({
+    color: floorColor,
+    roughness: hab.esExterior ? 0.94 : 0.78,
+    metalness: 0.02,
+    emissive: seleccionada ? new THREE.Color('#0284c7') : new THREE.Color('#000000'),
+    emissiveIntensity: seleccionada ? 0.09 : 0,
+  });
+
+  const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+  floorMesh.rotation.x = -Math.PI / 2;
+  floorMesh.position.y = yBaseM - GROSOR_SUELO_M;
+  floorMesh.receiveShadow = true;
+  floorMesh.castShadow = true;
+  floorMesh.userData = { habitacionId: hab.id, plantaId: planta.id };
+  habGroup.add(floorMesh);
+  interactables.push(floorMesh);
+
+  // Forjado estructural inferior (21 cm + 4 cm suelo = 25 cm total)
+  const slabH = GROSOR_FORJADO_TOTAL_M - GROSOR_SUELO_M;
+  const slabGeo = new THREE.ExtrudeGeometry(floorShape, {
+    depth: slabH,
+    bevelEnabled: false,
+  });
+  const slabMat = new THREE.MeshStandardMaterial({
+    color: hab.esExterior ? '#cbd5e1' : '#d8dee6',
+    roughness: 0.92,
+  });
+  const slabMesh = new THREE.Mesh(slabGeo, slabMat);
+  slabMesh.rotation.x = -Math.PI / 2;
+  slabMesh.position.y = yBaseM - GROSOR_FORJADO_TOTAL_M;
+  slabMesh.receiveShadow = true;
+  slabMesh.castShadow = true;
+  habGroup.add(slabMesh);
+
+  // Borde sutil celeste si es la habitación seleccionada
+  if (seleccionada) {
+    const pts = geom.vertices.map(
+      (v) => new THREE.Vector3(v.x * CM_TO_M, yBaseM + 0.012, v.y * CM_TO_M),
+    );
+    const outlineGeo = new THREE.BufferGeometry().setFromPoints(pts);
+    const outlineMat = new THREE.LineBasicMaterial({ color: '#0284c7' });
+    const outline = new THREE.LineLoop(outlineGeo, outlineMat);
+    habGroup.add(outline);
+  }
+
+  // 2. Paredes perimetrales (4 en rectangular, 6 en L) con huecos perforados
+  for (const seg of geom.segmentosPared) {
+    const paredData = obtenerParedSegura(hab, seg.id);
+    const segsInterior = obtenerSegmentosParedInterior(hab, seg.id, planta.habitaciones);
+    if (segsInterior.solidos.length === 0) continue;
+
+    const puertasPared = hab.puertas.filter((p) => p.pared === seg.id);
+    const ventanasPared = hab.ventanas.filter((v) => v.pared === seg.id);
+
+    // En exteriores sin huecos altos, usamos altura de murete/peto (115 cm) para dejar pasar la luz solar
+    let alturaCm = hab.alturaTechoCm;
+    if (hab.esExterior) {
+      const maxTopPuerta = puertasPared.reduce((m, p) => Math.max(m, p.altoCm), 0);
+      const maxTopVentana = ventanasPared.reduce(
+        (m, v) => Math.max(m, v.alturaSueloCm + v.altoCm),
+        0,
+      );
+      const maxHueco = Math.max(maxTopPuerta, maxTopVentana);
+      alturaCm = maxHueco > 0 ? Math.min(hab.alturaTechoCm, Math.max(ALTURA_PETO_EXTERIOR_CM, maxHueco + 20)) : ALTURA_PETO_EXTERIOR_CM;
+    }
+    const alturaM = Math.max(0.2, alturaCm * CM_TO_M);
+
+    const wallGroup = construirGrupoLocalSegmento(seg, yBaseM);
+
+    for (const tramo of segsInterior.solidos) {
+      const t0 = tramo.inicioCm * CM_TO_M;
+      const t1 = tramo.finCm * CM_TO_M;
+      const puertasEnTramo = puertasPared.filter(
+        (p) => (p.posicionCm + p.anchoCm) * CM_TO_M > t0 + 0.02 && p.posicionCm * CM_TO_M < t1 - 0.02,
+      );
+      const ventanasEnTramo = ventanasPared.filter(
+        (v) => (v.posicionCm + v.anchoCm) * CM_TO_M > t0 + 0.02 && v.posicionCm * CM_TO_M < t1 - 0.02,
+      );
+
+      const wallMesh = construirMallaParedTramo(
+        t0,
+        t1,
+        alturaM,
+        puertasEnTramo,
+        ventanasEnTramo,
+        paredData.colorHex,
+        planta.id,
+        hab.id,
+      );
+      if (wallMesh) {
+        wallGroup.add(wallMesh);
+        interactables.push(wallMesh);
+      }
+    }
+
+    // Marcos, hojas y cristales de puertas y ventanas de esta pared
+    for (const v of ventanasPared) {
+      wallGroup.add(construirVentana3D(v, alturaM));
+    }
+    for (const p of puertasPared) {
+      wallGroup.add(construirPuerta3D(p, alturaM, opciones.puertasAbiertas));
+    }
+
+    // Instalaciones eléctricas en pared (opcional)
+    if (opciones.mostrarInstalaciones) {
+      const instsPared = hab.instalaciones.filter((i) => i.pared === seg.id);
+      for (const inst of instsPared) {
+        wallGroup.add(construirInstalacionPared3D(inst));
+      }
+    }
+
+    habGroup.add(wallGroup);
+  }
+
+  // 3. Puntos de luz en techo (si instalaciones activas y habitación interior)
+  if (opciones.mostrarInstalaciones && !hab.esExterior) {
+    const puntosTecho = hab.instalaciones.filter((i) => i.pared === 'techo');
+    for (const pt of puntosTecho) {
+      const disc = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.08, 0.08, 0.02, 16),
+        new THREE.MeshStandardMaterial({
+          color: '#fde047',
+          emissive: '#facc15',
+          emissiveIntensity: 0.45,
+          roughness: 0.3,
+        }),
+      );
+      disc.position.set(
+        geom.centroEtiqueta.x * CM_TO_M + (pt.posicionCm ? (pt.posicionCm - hab.anchoCm / 2) * 0.002 : 0),
+        yBaseM + hab.alturaTechoCm * CM_TO_M - 0.015,
+        geom.centroEtiqueta.y * CM_TO_M,
+      );
+      habGroup.add(disc);
+    }
+  }
+
+  // 4. Elementos arquitectónicos 3D a escala
+  for (const el of hab.elementosArquitectonicos) {
+    const elGrp = construirElemento3D(hab, el, yBaseM, planta.id);
+    habGroup.add(elGrp);
+    elGrp.traverse((child) => {
+      if (child instanceof THREE.Mesh && child.userData.habitacionId) {
+        interactables.push(child);
+      }
+    });
+  }
+
+  // 5. Techos y dobles alturas (zonasTecho)
+  const techoGrp = construirTechoYZonas3D(hab, yBaseM, opciones.modoTechos);
+  if (techoGrp) {
+    habGroup.add(techoGrp);
+  }
+
+  return habGroup;
+}
+
+function construirGrupoLocalSegmento(seg: SegmentoPared, yBaseM: number): THREE.Group {
+  const grp = new THREE.Group();
+  grp.position.set(seg.x1 * CM_TO_M, yBaseM, seg.y1 * CM_TO_M);
+  // Base ortonormal de mano derecha: +X=(ux,0,uy), +Y=(0,1,0), +Z=(nx,0,ny) hacia el interior
+  grp.rotation.y = Math.atan2(-seg.uy, seg.ux);
+  return grp;
+}
+
+/**
+ * Construye el grupo raíz 3D de la planta activa o de la casa completa (3 plantas)
+ * directamente desde el modelo JSON actual.
+ */
+export function construirEscenaCasa3D(
+  proyecto: ProyectoCasa,
+  opciones: OpcionesEscena3D,
+): ResultadoEscena3D {
+  const root = new THREE.Group();
+  root.name = 'casa-3d-root';
+  const interactables: THREE.Object3D[] = [];
+  const elevacionesPorPlanta = calcularElevacionesPlantas3D(
+    proyecto,
+    opciones.alcance === 'casa' ? opciones.separacionPlantasM : 0,
+  );
+
+  const plantasVisibles =
+    opciones.alcance === 'casa'
+      ? [...proyecto.plantas].sort((a, b) => a.orden - b.orden)
+      : proyecto.plantas.filter((p) => p.id === opciones.plantaActivaId);
+
+  for (const planta of plantasVisibles) {
+    const elev = elevacionesPorPlanta.get(planta.id);
+    const yBaseM = opciones.alcance === 'casa' ? (elev?.yBaseM ?? 0) : 0;
+    const plantaGroup = new THREE.Group();
+    plantaGroup.name = `planta-${planta.id}`;
+
+    for (const hab of planta.habitaciones) {
+      const habGrp = construirHabitacion3D(hab, planta, yBaseM, opciones, interactables);
+      plantaGroup.add(habGrp);
+    }
+
+    root.add(plantaGroup);
+  }
+
+  const bounds = new THREE.Box3().setFromObject(root);
+  const center = new THREE.Vector3(4, 1.3, 3);
+  if (!bounds.isEmpty()) {
+    bounds.getCenter(center);
+  }
+
+  return {
+    root,
+    interactables,
+    bounds,
+    center,
+    elevacionesPorPlanta,
+  };
+}
+
+/**
+ * Libera recursivamente todas las geometrías y materiales de un Object3D para evitar
+ * fugas de memoria WebGL (crítico en Safari iOS / iPad).
+ */
+export function disposeObject3D(obj: THREE.Object3D): void {
+  obj.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (mesh.geometry && typeof mesh.geometry.dispose === 'function') {
+      mesh.geometry.dispose();
+    }
+    const mat = mesh.material;
+    if (Array.isArray(mat)) {
+      for (const m of mat) {
+        if (m && typeof m.dispose === 'function') m.dispose();
+      }
+    } else if (mat && typeof mat.dispose === 'function') {
+      mat.dispose();
+    }
+  });
+}
