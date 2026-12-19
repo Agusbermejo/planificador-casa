@@ -184,3 +184,18 @@ La aplicación incorpora un módulo de cálculo automático de superficies en ti
 - **Alzado de Pared 2D y Vista 3D:**
   - En Alzado 2D: siluetas semitransparentes (con opción de ocultar) de muebles situados a `<= 20 cm` de la pared activa para comprobar si tapan enchufes, interruptores o ventanas.
   - En Vista 3D: modelos paramétricos ligeros por categoría a escala (`cm / 100`), seleccionables mediante raycasting táctil/ratón y liberados siempre con `.dispose()`.
+
+---
+
+## 13. PWA instalable 100 % offline y publicación como carcasa vacía
+
+- **Configuración `vite-plugin-pwa` y rutas relativas:**
+  - `base: './'` en `vite.config.ts` para funcionar tanto en dominio raíz (Vercel/Netlify) como en subcarpeta (GitHub Pages).
+  - `registerType: 'autoUpdate'`, manifiesto completo (`display: 'standalone'`, `orientation: 'any'`, `start_url: './'`, `scope: './'`, `theme_color: '#0f172a'`, `background_color: '#f8fafc'`) y precache de Workbox con `maximumFileSizeToCacheInBytes: 5 * 1024 * 1024` (garantizando el cacheo offline del bundle completo de Three.js).
+- **Iconos PNG reales y adaptación nativa Safari iOS/iPadOS:**
+  - Iconos PNG reales en `public/icons/`: `apple-touch-icon.png` (`180×180`), `icon-192.png` (`192×192`), `icon-512.png` (`512×512`) e `icon-512-maskable.png` (`512×512`).
+  - Metadatos `viewport-fit=cover`, `apple-mobile-web-app-capable`, `mobile-web-app-capable`, `apple-mobile-web-app-status-bar-style="default"` y márgenes seguros (`env(safe-area-inset-top/bottom/left/right)`) en barra superior, navegación inferior y cajones móviles.
+- **Robustez offline y protección de datos:**
+  - Solicitud silenciosa de almacenamiento persistente (`navigator.storage?.persist?.()`).
+  - Indicador discreto en la barra superior **«Sin conexión · Guardado local»**, aviso clicable cuando hay una actualización PWA disponible y recordatorio con fecha/hora de la última exportación junto a **«Exportar JSON»**.
+- **Privacidad antes de publicar:** `src/`, `public/`, `index.html` y `dist/` permanecen 100 % libres de datos privados, planos, rutas locales o IPs.

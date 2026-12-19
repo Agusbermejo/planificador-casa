@@ -18,7 +18,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({ vistaActiva, onCambiarVist
   return (
     <nav
       aria-label="Navegación inferior"
-      className="safe-bottom z-20 shrink-0 border-t border-slate-200 bg-white lg:hidden"
+      className="safe-bottom safe-x z-20 shrink-0 border-t border-slate-200 bg-white lg:hidden"
     >
       <div className="grid grid-cols-4">
         {ITEMS.map((item) => {

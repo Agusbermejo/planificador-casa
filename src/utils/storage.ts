@@ -7,6 +7,67 @@ import {
 } from '../types/casa';
 
 const STORAGE_KEY = 'mi-casa-3d:proyecto:v1';
+const LAST_EXPORT_KEY = 'mi-casa-3d:ultima-exportacion:v1';
+const LAST_CHANGE_KEY = 'mi-casa-3d:ultimo-cambio:v1';
+
+export function solicitarAlmacenamientoPersistente(): void {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+      void navigator.storage.persist().catch(() => undefined);
+    }
+  } catch {
+    // Silencioso en navegadores que no soporten navigator.storage.persist
+  }
+}
+
+export function cargarUltimaExportacion(): string | null {
+  try {
+    return window.localStorage.getItem(LAST_EXPORT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function guardarUltimaExportacion(iso = new Date().toISOString()): string {
+  try {
+    window.localStorage.setItem(LAST_EXPORT_KEY, iso);
+  } catch {
+    // noop
+  }
+  return iso;
+}
+
+export function cargarUltimoCambio(): string | null {
+  try {
+    return window.localStorage.getItem(LAST_CHANGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function guardarUltimoCambio(iso = new Date().toISOString()): string {
+  try {
+    window.localStorage.setItem(LAST_CHANGE_KEY, iso);
+  } catch {
+    // noop
+  }
+  return iso;
+}
+
+export function formatearFechaExportacion(iso: string | null): string | null {
+  if (!iso) return null;
+  const fecha = new Date(iso);
+  if (Number.isNaN(fecha.getTime())) return null;
+  const ahora = new Date();
+  const esHoy =
+    fecha.getFullYear() === ahora.getFullYear() &&
+    fecha.getMonth() === ahora.getMonth() &&
+    fecha.getDate() === ahora.getDate();
+  const hora = fecha.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+  if (esHoy) return `Hoy ${hora}`;
+  const dia = fecha.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit' });
+  return `${dia} ${hora}`;
+}
 
 export function cargarProyectoLocal(): ProyectoCasa | null {
   try {

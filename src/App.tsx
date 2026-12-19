@@ -16,11 +16,16 @@ import {
 import { getGeometriaHabitacion } from './utils/geometria';
 import {
   cargarProyectoLocal,
+  cargarUltimaExportacion,
+  cargarUltimoCambio,
   crearHabitacionNueva,
   crearProyectoDesdeCero,
   exportarProyectoJson,
   guardarProyectoLocal,
+  guardarUltimaExportacion,
+  guardarUltimoCambio,
 } from './utils/storage';
+import { usePwaStatus } from './hooks/usePwaStatus';
 import { normalizarGrados } from './utils/orientacion';
 import { EmptyState } from './components/EmptyState';
 import { TopBar } from './components/TopBar';
@@ -35,6 +40,11 @@ const MAX_HISTORIAL_UNDO = 20;
 
 export default function App() {
   const [proyecto, setProyecto] = useState<ProyectoCasa | null>(() => cargarProyectoLocal());
+  const [ultimaExportacionIso, setUltimaExportacionIso] = useState<string | null>(() =>
+    cargarUltimaExportacion(),
+  );
+  const [ultimoCambioIso, setUltimoCambioIso] = useState<string | null>(() => cargarUltimoCambio());
+  const { sinConexion, actualizacionDisponible, aplicarActualizacion } = usePwaStatus();
   const [historialUndo, setHistorialUndo] = useState<ProyectoCasa[]>([]);
   const [plantaActivaId, setPlantaActivaId] = useState<string>('');
   const [habitacionSeleccionadaId, setHabitacionSeleccionadaId] = useState<string | null>(null);
@@ -129,6 +139,7 @@ export default function App() {
           : null;
       }
       setProyecto(siguiente);
+      setUltimoCambioIso(guardarUltimoCambio());
     },
     [apilarSnapshotUndo],
   );
@@ -138,6 +149,7 @@ export default function App() {
       if (prev.length === 0) return prev;
       const anterior = prev[prev.length - 1];
       setProyecto(anterior);
+      setUltimoCambioIso(guardarUltimoCambio());
       setElementoSeleccionado(null);
       ultimaRafagaUndoRef.current = null;
       mostrarToast('Último cambio deshecho.');
@@ -182,6 +194,9 @@ export default function App() {
       const parsed = JSON.parse(texto);
       const normalizado = normalizarProyectoCasa(parsed);
       setProyecto(normalizado);
+      const ahora = guardarUltimaExportacion();
+      setUltimaExportacionIso(ahora);
+      setUltimoCambioIso(guardarUltimoCambio(ahora));
       setHistorialUndo([]);
       ultimaRafagaUndoRef.current = null;
       const primeraPlanta = normalizado.plantas[0];
@@ -202,6 +217,7 @@ export default function App() {
   const handleCrearDesdeCero = () => {
     const nuevo = crearProyectoDesdeCero();
     setProyecto(nuevo);
+    setUltimoCambioIso(guardarUltimoCambio());
     setHistorialUndo([]);
     ultimaRafagaUndoRef.current = null;
     setPlantaActivaId(nuevo.plantas[0].id);
@@ -213,6 +229,8 @@ export default function App() {
   const handleExportar = () => {
     if (!proyecto) return;
     exportarProyectoJson(proyecto);
+    const ahora = guardarUltimaExportacion();
+    setUltimaExportacionIso(ahora);
     mostrarToast('Archivo casa.json exportado.');
   };
 
@@ -393,9 +411,12 @@ export default function App() {
     vistaActiva === 'planta2d' || vistaActiva === 'alzado' || vistaActiva === 'vista3d';
   const orientacionNorteGrados = normalizarGrados(proyecto.orientacionNorteGrados ?? 0);
   const paletaPinturas = proyecto.paletaPinturas ?? crearPaletaPinturasInicial();
+  const hayCambiosSinRespaldar = Boolean(
+    ultimoCambioIso && (!ultimaExportacionIso || ultimoCambioIso > ultimaExportacionIso),
+  );
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-slate-50">
+    <div className="flex h-[100dvh] flex-col overflow-hidden bg-slate-50">
       {inputArchivoOculto}
 
       <TopBar
@@ -420,6 +441,11 @@ export default function App() {
         onDeshacer={handleDeshacer}
         onToggleEditorMovil={() => setEditorMovilAbierto((v) => !v)}
         mostrarBotonEditor={mostrarPanelEditor}
+        sinConexion={sinConexion}
+        actualizacionDisponible={actualizacionDisponible}
+        onAplicarActualizacion={aplicarActualizacion}
+        ultimaExportacionIso={ultimaExportacionIso}
+        hayCambiosSinRespaldar={hayCambiosSinRespaldar}
       />
 
       {/* Aviso flotante (toast) */}
@@ -463,7 +489,7 @@ export default function App() {
               className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]"
               onClick={() => setEditorMovilAbierto(false)}
             />
-            <div className="relative z-10 h-full w-[90vw] max-w-[390px] bg-white shadow-2xl">
+            <div className="safe-top safe-bottom relative z-10 h-full w-[90vw] max-w-[390px] bg-white shadow-2xl">
               <RoomEditorPanel
                 planta={plantaActiva}
                 habitacion={habitacionSeleccionada}
