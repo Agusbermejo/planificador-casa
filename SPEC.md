@@ -151,3 +151,36 @@ La aplicación incorpora un módulo de cálculo automático de superficies en ti
   - **Modo Maqueta (Órbita)** y **Vista Interior** a altura de ojos (`170 cm`, activando techos visibles automáticamente y giro 360°), con raycasting táctil/ratón (`< 6 px`) para seleccionar habitaciones.
   - **Luz solar real** (`DirectionalLight` con sombras suaves + luz hemisférica/ambiental) conectada a `orientacionNorteGrados`, con panel plegable de hora (`7:00`–`21:00`) y época (`Invierno` / `Prim.–Otoño` / `Verano`).
 - **Rendimiento iPad/iPhone:** `renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))`, `touch-action: none`, `ResizeObserver` y liberación recursiva con `.dispose()` de geometrías, materiales, controles y renderer al actualizar o desmontar.
+
+---
+
+## 11. Sistema de pintura y calculadora automática de litros
+
+- **Paleta de pinturas del proyecto (`paletaPinturas` a nivel de proyecto en `casa.json`):**
+  - Array editable de muestras `{ id, nombre, codigo?, colorHex, uso ("pared" | "techo" | "ambos"), rendimientoM2PorLitro (por defecto 10), manos (por defecto 2) }`.
+  - Retrocompatibilidad: si un `casa.json` cargado aún no incluye `paletaPinturas`, la app inicializa 5 muestras editables de partida (`Blanco mate #F8F8F6`, `Blanco roto #F2EFE9`, `Greige #CFC8BE`, `Azul suave #8FA8B8` y `Arena #D9CBB8`).
+  - Se guarda `colorTechoHex` (opcional, sincronizado con `techoColorHex` / `colorHex` para compatibilidad con versiones anteriores) en cada habitación y en cada `zonaTecho`.
+- **Controles rápidos de pintura (Editor y Alzado 2D):**
+  - Selección con un clic/toque desde `paletaPinturas` o color libre HEX sobre la pared activa, además de botones rápidos **«Aplicar a todas las paredes de esta habitación»**, **«Pintar techo de esta habitación»** y **«Aplicar a todas las paredes de esta planta»** (reversibles con **Deshacer**).
+  - Reflejo instantáneo en Alzado 2D y en la Vista 3D con acabado mate realista sensible a la luz solar.
+- **Calculadora de pintura en la pestaña Superficies («Resumen de pintura»):**
+  - Agrupa en tiempo real los `m²` netos de paredes (excluyendo tramos abiertos y respetando el interruptor de descontar armarios empotrados) y techos por cada color/muestra asignada, desglosado por planta y total vivienda.
+  - Calcula los litros estimados con `(m2 * manos / rendimientoM2PorLitro) * (1 + margenDesperdicio)`, permitiendo ajustar el margen de desperdicio (por defecto `10%`), rendimiento y manos en directo.
+
+---
+
+## 12. Muebles a medida sincronizados (Planta 2D, Alzado 2D y Vista 3D)
+
+- **Modelo de datos retrocompatible (`habitacion.muebles`, por defecto `[]`):**
+  - Cada mueble almacena `{ id, nombre, categoria, xCm, yCm, anchoCm, fondoCm, altoCm, rotacionGrados, elevacionSueloCm, colorHex }`, con `(xCm, yCm)` relativos al origen `(hab.x, hab.y)` de la habitación (de modo que acompañan automáticamente a su habitación al usar desplazamiento rígido BFS).
+  - Categorías soportadas: `"cama" | "mesilla" | "comoda" | "armario" | "sofa" | "mesa" | "escritorio" | "silla" | "estanteria" | "mueble_tv" | "electrodomestico" | "libre"`.
+  - **Sofás en L (rinconera / chaise longue, campos opcionales en categoría `"sofa"`):** `formaSofa` (`"recto" | "L"`, por defecto `"recto"`), `ladoBrazoL` (`"izquierda" | "derecha"` mirando el sofá de frente), `fondoBrazoPrincipalCm` (por defecto `95 cm`, acotado `< fondoCm - 20`), `anchoBrazoSecundarioCm` (por defecto `95 cm`, acotado `< anchoCm - 20`) y `respaldoEnBrazoL` (`true` = rinconera con respaldo continuo en ambos brazos; `false` = chaise longue sin respaldo en el brazo saliente). `anchoCm` es el largo exterior del brazo principal y `fondoCm` el largo exterior del brazo lateral. Su polígono real de **6 vértices** (`getPoligonoMueble`) se usa para área clicable (permitiendo seleccionar una mesa de centro en el hueco interior), colisiones, proyección en Alzado 2D y modelado 3D en dos módulos sin solapamiento.
+- **Catálogo y edición (Panel Editor):**
+  - Plantillas paramétricas realistas 100 % editables al centímetro, botón rápido **«Rotar 90°»**, **«Duplicar»**, **«Eliminar»** e interruptor global **«Mostrar muebles»** compartido entre Planta 2D y Vista 3D.
+- **Planta 2D (SVG):**
+  - Iconos arquitectónicos a escala por categoría + etiqueta corta, arrastre táctil/ratón (`stopPropagation`) con imán suave (`<= 8 cm`) contra muros (4 o 6 en L) y otros muebles, redondeado a `1 cm`.
+  - **Cotas temporales de paso libre** al seleccionar o arrastrar un mueble hasta las paredes más cercanas.
+  - **Detector visual de conflictos:** borde rojo suave y aviso discreto si el mueble sobresale del polígono de la habitación (incluyendo recortes en L) o invade el arco de barrido de una puerta o ventana abatible interior.
+- **Alzado de Pared 2D y Vista 3D:**
+  - En Alzado 2D: siluetas semitransparentes (con opción de ocultar) de muebles situados a `<= 20 cm` de la pared activa para comprobar si tapan enchufes, interruptores o ventanas.
+  - En Vista 3D: modelos paramétricos ligeros por categoría a escala (`cm / 100`), seleccionables mediante raycasting táctil/ratón y liberados siempre con `.dispose()`.

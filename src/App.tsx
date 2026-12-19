@@ -4,10 +4,14 @@ import {
   ElementoSeleccionado,
   Habitacion,
   IdPared,
+  MuestraPintura,
   ProyectoCasa,
   SolicitudFocoCampo,
   VistaActiva,
+  crearPaletaPinturasInicial,
+  normalizarHexColor,
   normalizarProyectoCasa,
+  obtenerParedSegura,
 } from './types/casa';
 import { getGeometriaHabitacion } from './utils/geometria';
 import {
@@ -43,6 +47,7 @@ export default function App() {
   const [elementoSeleccionado, setElementoSeleccionado] = useState<ElementoSeleccionado | null>(
     null,
   );
+  const [mostrarMuebles, setMostrarMuebles] = useState(true);
   const [focoCampo, setFocoCampo] = useState<SolicitudFocoCampo | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -222,6 +227,40 @@ export default function App() {
     );
   };
 
+  const handleActualizarPaletaPinturas = (paletaPinturas: MuestraPintura[]) => {
+    if (!proyecto) return;
+    aplicarCambioProyecto(
+      {
+        ...proyecto,
+        paletaPinturas,
+      },
+      'paleta',
+    );
+  };
+
+  const handlePintarTodasParedesPlanta = (colorHex: string) => {
+    if (!proyecto || !plantaActiva) return;
+    const hex = normalizarHexColor(colorHex, '#F5F5F0');
+    const habitacionesActualizadas = plantaActiva.habitaciones.map((hab) => {
+      const segs = getGeometriaHabitacion(hab).segmentosPared;
+      const nuevasParedes = { ...hab.paredes };
+      for (const s of segs) {
+        nuevasParedes[s.id] = {
+          ...obtenerParedSegura(hab, s.id),
+          colorHex: hex,
+        };
+      }
+      return { ...hab, paredes: nuevasParedes };
+    });
+    aplicarCambioProyecto({
+      ...proyecto,
+      plantas: proyecto.plantas.map((p) =>
+        p.id === plantaActiva.id ? { ...p, habitaciones: habitacionesActualizadas } : p,
+      ),
+    });
+    mostrarToast(`Color ${hex} aplicado a todas las paredes de ${plantaActiva.nombre}.`);
+  };
+
   const handleSeleccionarHabitacion = (id: string) => {
     setHabitacionSeleccionadaId(id);
     setElementoSeleccionado((prev) => (prev && prev.habitacionId === id ? prev : null));
@@ -353,6 +392,7 @@ export default function App() {
   const mostrarPanelEditor =
     vistaActiva === 'planta2d' || vistaActiva === 'alzado' || vistaActiva === 'vista3d';
   const orientacionNorteGrados = normalizarGrados(proyecto.orientacionNorteGrados ?? 0);
+  const paletaPinturas = proyecto.paletaPinturas ?? crearPaletaPinturasInicial();
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-slate-50">
@@ -404,6 +444,9 @@ export default function App() {
               elementoSeleccionado={elementoSeleccionado}
               onSeleccionarElemento={setElementoSeleccionado}
               focoCampo={focoCampo}
+              paletaPinturas={paletaPinturas}
+              onActualizarPaletaPinturas={handleActualizarPaletaPinturas}
+              onPintarTodasParedesPlanta={handlePintarTodasParedesPlanta}
               onSeleccionarHabitacion={handleSeleccionarHabitacion}
               onActualizarHabitacion={handleActualizarHabitacion}
               onActualizarHabitacionesPlanta={handleActualizarHabitacionesPlanta}
@@ -430,6 +473,10 @@ export default function App() {
                 orientacionNorteGrados={orientacionNorteGrados}
                 elementoSeleccionado={elementoSeleccionado}
                 onSeleccionarElemento={setElementoSeleccionado}
+                focoCampo={focoCampo}
+                paletaPinturas={paletaPinturas}
+                onActualizarPaletaPinturas={handleActualizarPaletaPinturas}
+                onPintarTodasParedesPlanta={handlePintarTodasParedesPlanta}
                 onSeleccionarHabitacion={handleSeleccionarHabitacion}
                 onActualizarHabitacion={handleActualizarHabitacion}
                 onActualizarHabitacionesPlanta={handleActualizarHabitacionesPlanta}
@@ -453,6 +500,8 @@ export default function App() {
               onCambiarOrientacion={handleCambiarOrientacion}
               elementoSeleccionado={elementoSeleccionado}
               onSeleccionarElemento={setElementoSeleccionado}
+              mostrarMuebles={mostrarMuebles}
+              onToggleMostrarMuebles={() => setMostrarMuebles((v) => !v)}
               onEnfocarMedida={handleEnfocarMedida}
               onInicioInteraccion={handleInicioInteraccion}
               onFinInteraccion={handleFinInteraccion}
@@ -467,6 +516,9 @@ export default function App() {
               onSeleccionarHabitacion={handleSeleccionarHabitacion}
               onActualizarHabitacion={handleActualizarHabitacion}
               orientacionNorteGrados={orientacionNorteGrados}
+              paletaPinturas={paletaPinturas}
+              onPintarTodasParedesPlanta={handlePintarTodasParedesPlanta}
+              mostrarMuebles={mostrarMuebles}
               elementoSeleccionado={elementoSeleccionado}
               onSeleccionarElemento={setElementoSeleccionado}
               onInicioInteraccion={handleInicioInteraccion}
@@ -474,7 +526,11 @@ export default function App() {
             />
           )}
           {vistaActiva === 'superficies' && (
-            <SuperficiesView proyecto={proyecto} onIrAHabitacion={handleIrAHabitacion} />
+            <SuperficiesView
+              proyecto={proyecto}
+              onIrAHabitacion={handleIrAHabitacion}
+              onActualizarPaletaPinturas={handleActualizarPaletaPinturas}
+            />
           )}
           {vistaActiva === 'vista3d' && (
             <Vista3DView
@@ -482,6 +538,10 @@ export default function App() {
               plantaActiva={plantaActiva}
               habitacionSeleccionada={habitacionSeleccionada}
               orientacionNorteGrados={orientacionNorteGrados}
+              mostrarMuebles={mostrarMuebles}
+              onToggleMostrarMuebles={() => setMostrarMuebles((v) => !v)}
+              elementoSeleccionado={elementoSeleccionado}
+              onSeleccionarElemento={setElementoSeleccionado}
               onSeleccionarHabitacion={handleSeleccionarHabitacion}
               onSeleccionarPlantaYHabitacion={handleSeleccionarPlantaYHabitacion}
             />

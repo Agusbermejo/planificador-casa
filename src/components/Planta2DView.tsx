@@ -1,5 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Compass, Magnet, Maximize2, Minus, Move, Plus, Ruler } from 'lucide-react';
+import {
+  AlertTriangle,
+  Armchair,
+  Compass,
+  Magnet,
+  Maximize2,
+  Minus,
+  Move,
+  Plus,
+  Ruler,
+} from 'lucide-react';
 import {
   CampoMedidaHabitacion,
   DeslizamientoCorredera,
@@ -9,6 +19,7 @@ import {
   Habitacion,
   IdPared,
   LadoBisagra,
+  Mueble,
   Planta,
   Puerta,
   SentidoApertura,
@@ -16,6 +27,7 @@ import {
   Ventana,
   resolverAperturaPuerta,
   resolverAperturaVentana,
+  resolverConfigSofaL,
 } from '../types/casa';
 import {
   EsquinaResize,
@@ -37,6 +49,12 @@ import {
 } from '../utils/geometria';
 import { etiquetaSegmentoConPosicion, normalizarGrados } from '../utils/orientacion';
 import { GuiaSnap, calcularSnapMagneticoHabitacion } from '../utils/desplazamientoRigido';
+import {
+  calcularCotasPasoLibreMueble,
+  calcularSnapMueble2D,
+  detectarConflictosMueble,
+  getPoligonoMuebleLocal,
+} from '../utils/muebles';
 import { formatearM2 } from '../utils/superficies';
 
 interface Planta2DViewProps {
@@ -48,6 +66,8 @@ interface Planta2DViewProps {
   onCambiarOrientacion: (grados: number) => void;
   elementoSeleccionado: ElementoSeleccionado | null;
   onSeleccionarElemento: (sel: ElementoSeleccionado | null) => void;
+  mostrarMuebles: boolean;
+  onToggleMostrarMuebles: () => void;
   onEnfocarMedida?: (habitacionId: string, campo: CampoMedidaHabitacion) => void;
   onInicioInteraccion?: () => void;
   onFinInteraccion?: () => void;
@@ -91,17 +111,26 @@ interface ResizeElem2DState {
 interface TooltipArrastre {
   left: number;
   top: number;
-  modo: 'mover' | 'redimensionar_hueco' | 'redimensionar_elem' | 'mover_habitacion';
+  modo: 'mover' | 'redimensionar_hueco' | 'redimensionar_elem' | 'mover_habitacion' | 'mover_mueble';
   anchoCm?: number;
   altoOFondoCm?: number;
   izqCm?: number;
   derCm?: number;
   pared?: IdPared;
   avisoAbierta?: IdPared;
+  avisoConflicto?: string;
   xCm?: number;
   yCm?: number;
   snapped?: boolean;
   nombreHab?: string;
+}
+
+interface DragMuebleState {
+  habId: string;
+  muebleId: string;
+  pointerId: number;
+  grabOffsetX: number;
+  grabOffsetY: number;
 }
 
 interface DragHabitacionState {
@@ -497,6 +526,459 @@ function renderElemento2D(hab: Habitacion, el: ElementoArquitectonico) {
   );
 }
 
+function renderMuebleVisual2D(
+  hab: Habitacion,
+  m: Mueble,
+  seleccionado: boolean,
+  hayConflicto: boolean,
+) {
+  const cx = hab.x + m.xCm + m.anchoCm / 2;
+  const cy = hab.y + m.yCm + m.fondoCm / 2;
+  const hw = m.anchoCm / 2;
+  const hh = m.fondoCm / 2;
+  const stroke = hayConflicto ? '#e11d48' : seleccionado ? '#0284c7' : '#475569';
+  const strokeW = hayConflicto || seleccionado ? 2.4 : 1.4;
+  const rot = m.rotacionGrados || 0;
+  const cfgSofa = resolverConfigSofaL(m);
+  const minSide = cfgSofa.esL
+    ? Math.min(cfgSofa.fondoBrazoPrincipalCm, cfgSofa.anchoBrazoSecundarioCm)
+    : Math.min(m.anchoCm, m.fondoCm);
+  const fontSize = Math.max(8, Math.min(11.5, minSide * 0.19));
+  const label = m.nombre.length > 14 ? `${m.nombre.slice(0, 13)}…` : m.nombre;
+
+  // Renderizado dedicado como polígono continuo de 6 vértices para Sofá en L
+  // (el hueco interior queda 100 % libre para colocar y seleccionar una mesa de centro)
+  if (cfgSofa.esL) {
+    const polyPts = getPoligonoMuebleLocal(m)
+      .map((p) => `${p.x},${p.y}`)
+      .join(' ');
+    const fp = cfgSofa.fondoBrazoPrincipalCm;
+    const as = cfgSofa.anchoBrazoSecundarioCm;
+    const backD = Math.min(22, fp * 0.24, as * 0.24);
+    const armW = Math.min(18, fp * 0.2, as * 0.2);
+    const esIzq = cfgSofa.ladoBrazoL === 'izquierda';
+    const lxLabel = esIzq ? (as - hw + hw) / 2 - hw * 0.08 : (hw - as - hw) / 2 + hw * 0.08;
+    const lyLabel = -hh + backD + (fp - backD) / 2;
+
+    // Divisiones sutiles de cojines en el tramo libre del brazo principal
+    const tramoLibrePpal = Math.max(0, m.anchoCm - as - armW);
+    const numCojPpal = tramoLibrePpal >= 120 ? 2 : 1;
+    const xInicioLibre = esIzq ? -hw + as : -hw + armW;
+
+    // División de cojín en el tramo saliente del brazo lateral (solo en rinconera)
+    const saliente = Math.max(0, m.fondoCm - fp);
+
+    return (
+      <g transform={`translate(${cx}, ${cy}) rotate(${rot})`}>
+        <polygon
+          points={polyPts}
+          fill={m.colorHex || '#7E8F9F'}
+          fillOpacity={0.9}
+          stroke={stroke}
+          strokeWidth={strokeW}
+          strokeLinejoin="round"
+        />
+
+        {hayConflicto && (
+          <polygon
+            points={polyPts}
+            fill="#fb7185"
+            fillOpacity={0.22}
+            stroke="#e11d48"
+            strokeWidth={2}
+            strokeDasharray="6 4"
+            strokeLinejoin="round"
+            pointerEvents="none"
+          />
+        )}
+
+        <g pointerEvents="none">
+          {/* Respaldo principal trasero (-hh) */}
+          <rect
+            x={-hw + 2}
+            y={-hh + 2}
+            width={Math.max(4, m.anchoCm - 4)}
+            height={backD}
+            rx={3}
+            fill="#0f172a"
+            fillOpacity={0.2}
+            stroke="#475569"
+            strokeWidth={1}
+          />
+
+          {cfgSofa.respaldoEnBrazoL ? (
+            <>
+              {/* Respaldo continuo en el brazo lateral (estilo rinconera) */}
+              <rect
+                x={esIzq ? -hw + 2 : hw - backD - 2}
+                y={-hh + backD + 1}
+                width={backD}
+                height={Math.max(4, m.fondoCm - backD - 3)}
+                rx={3}
+                fill="#0f172a"
+                fillOpacity={0.2}
+                stroke="#475569"
+                strokeWidth={1}
+              />
+              {/* Reposabrazos en extremo del brazo principal */}
+              <rect
+                x={esIzq ? hw - armW - 2 : -hw + 2}
+                y={-hh + backD + 2}
+                width={armW}
+                height={Math.max(4, fp - backD - 4)}
+                rx={2.5}
+                fill="#0f172a"
+                fillOpacity={0.14}
+              />
+              {/* Reposabrazos en punta frontal del brazo lateral */}
+              <rect
+                x={esIzq ? -hw + backD + 2 : hw - as + 2}
+                y={hh - armW - 2}
+                width={Math.max(4, as - backD - 4)}
+                height={armW}
+                rx={2.5}
+                fill="#0f172a"
+                fillOpacity={0.14}
+              />
+            </>
+          ) : (
+            <>
+              {/* Chaise longue: brazo saliente abierto sin respaldo lateral, con reposabrazos cortos */}
+              <rect
+                x={esIzq ? hw - armW - 2 : -hw + 2}
+                y={-hh + backD + 2}
+                width={armW}
+                height={Math.max(4, fp - backD - 4)}
+                rx={2.5}
+                fill="#0f172a"
+                fillOpacity={0.14}
+              />
+              <rect
+                x={esIzq ? -hw + 2 : hw - armW - 2}
+                y={-hh + backD + 2}
+                width={armW}
+                height={Math.max(4, fp - backD - 4)}
+                rx={2.5}
+                fill="#0f172a"
+                fillOpacity={0.14}
+              />
+            </>
+          )}
+
+          {/* Líneas sutiles de cojines */}
+          <line
+            x1={esIzq ? -hw + as : hw - as}
+            y1={-hh + backD + 2}
+            x2={esIzq ? -hw + as : hw - as}
+            y2={-hh + fp - 2}
+            stroke="#334155"
+            strokeWidth={1}
+            opacity={0.45}
+          />
+          {numCojPpal > 1 && (
+            <line
+              x1={xInicioLibre + tramoLibrePpal / 2}
+              y1={-hh + backD + 2}
+              x2={xInicioLibre + tramoLibrePpal / 2}
+              y2={-hh + fp - 2}
+              stroke="#334155"
+              strokeWidth={1}
+              opacity={0.4}
+            />
+          )}
+          <line
+            x1={esIzq ? -hw + (cfgSofa.respaldoEnBrazoL ? backD + 2 : 3) : hw - as + 2}
+            y1={-hh + fp}
+            x2={esIzq ? -hw + as - 2 : hw - (cfgSofa.respaldoEnBrazoL ? backD + 2 : 3)}
+            y2={-hh + fp}
+            stroke="#334155"
+            strokeWidth={1}
+            strokeDasharray={cfgSofa.respaldoEnBrazoL ? undefined : '4 3'}
+            opacity={0.45}
+          />
+          {cfgSofa.respaldoEnBrazoL && saliente >= 110 && (
+            <line
+              x1={esIzq ? -hw + backD + 2 : hw - as + 2}
+              y1={-hh + fp + (saliente - armW) / 2}
+              x2={esIzq ? -hw + as - 2 : hw - backD - 2}
+              y2={-hh + fp + (saliente - armW) / 2}
+              stroke="#334155"
+              strokeWidth={1}
+              opacity={0.4}
+            />
+          )}
+
+          {/* Etiqueta corta centrada sobre el brazo principal */}
+          <text
+            x={lxLabel}
+            y={lyLabel}
+            textAnchor="middle"
+            dominantBaseline="middle"
+            fontSize={fontSize}
+            fontWeight={700}
+            fill={hayConflicto ? '#9f1239' : '#0f172a'}
+            transform={`rotate(${-rot} ${lxLabel} ${lyLabel})`}
+          >
+            {label}
+          </text>
+        </g>
+      </g>
+    );
+  }
+
+  return (
+    <g transform={`translate(${cx}, ${cy}) rotate(${rot})`}>
+      {/* Cuerpo principal */}
+      <rect
+        x={-hw}
+        y={-hh}
+        width={m.anchoCm}
+        height={m.fondoCm}
+        rx={m.categoria === 'sofa' || m.categoria === 'cama' ? 6 : 3}
+        fill={m.colorHex || '#C8A98A'}
+        fillOpacity={0.9}
+        stroke={stroke}
+        strokeWidth={strokeW}
+      />
+
+      {hayConflicto && (
+        <rect
+          x={-hw}
+          y={-hh}
+          width={m.anchoCm}
+          height={m.fondoCm}
+          rx={4}
+          fill="#fb7185"
+          fillOpacity={0.22}
+          stroke="#e11d48"
+          strokeWidth={2}
+          strokeDasharray="6 4"
+          pointerEvents="none"
+        />
+      )}
+
+      {/* Icono arquitectónico según categoría (respaldo en -hh, frente en +hh) */}
+      {m.categoria === 'cama' && (
+        <g pointerEvents="none">
+          {/* Cabecero */}
+          <rect
+            x={-hw}
+            y={-hh}
+            width={m.anchoCm}
+            height={Math.min(14, m.fondoCm * 0.08)}
+            rx={2}
+            fill="#64748b"
+            fillOpacity={0.55}
+          />
+          {/* Almohada(s) */}
+          {m.anchoCm >= 115 ? (
+            <>
+              <rect
+                x={-hw + m.anchoCm * 0.08}
+                y={-hh + Math.min(18, m.fondoCm * 0.11)}
+                width={m.anchoCm * 0.38}
+                height={Math.min(34, m.fondoCm * 0.18)}
+                rx={6}
+                fill="#ffffff"
+                fillOpacity={0.92}
+                stroke="#94a3b8"
+                strokeWidth={1}
+              />
+              <rect
+                x={m.anchoCm * 0.04}
+                y={-hh + Math.min(18, m.fondoCm * 0.11)}
+                width={m.anchoCm * 0.38}
+                height={Math.min(34, m.fondoCm * 0.18)}
+                rx={6}
+                fill="#ffffff"
+                fillOpacity={0.92}
+                stroke="#94a3b8"
+                strokeWidth={1}
+              />
+            </>
+          ) : (
+            <rect
+              x={-hw + m.anchoCm * 0.14}
+              y={-hh + Math.min(18, m.fondoCm * 0.11)}
+              width={m.anchoCm * 0.72}
+              height={Math.min(32, m.fondoCm * 0.18)}
+              rx={6}
+              fill="#ffffff"
+              fillOpacity={0.92}
+              stroke="#94a3b8"
+              strokeWidth={1}
+            />
+          )}
+          {/* Línea de sábana/edredón */}
+          <line
+            x1={-hw + 4}
+            y1={-hh + m.fondoCm * 0.38}
+            x2={hw - 4}
+            y2={-hh + m.fondoCm * 0.38}
+            stroke="#64748b"
+            strokeWidth={1.2}
+            strokeDasharray="4 3"
+            opacity={0.7}
+          />
+        </g>
+      )}
+
+      {m.categoria === 'sofa' && (
+        <g pointerEvents="none">
+          {/* Respaldo */}
+          <rect
+            x={-hw + 2}
+            y={-hh + 2}
+            width={m.anchoCm - 4}
+            height={Math.min(22, m.fondoCm * 0.25)}
+            rx={4}
+            fill="#0f172a"
+            fillOpacity={0.18}
+            stroke="#475569"
+            strokeWidth={1}
+          />
+          {/* Brazos */}
+          <rect
+            x={-hw + 2}
+            y={-hh + 2}
+            width={Math.min(18, m.anchoCm * 0.1)}
+            height={m.fondoCm - 4}
+            rx={3}
+            fill="#0f172a"
+            fillOpacity={0.14}
+          />
+          <rect
+            x={hw - Math.min(18, m.anchoCm * 0.1) - 2}
+            y={-hh + 2}
+            width={Math.min(18, m.anchoCm * 0.1)}
+            height={m.fondoCm - 4}
+            rx={3}
+            fill="#0f172a"
+            fillOpacity={0.14}
+          />
+          {/* División de cojines */}
+          {m.anchoCm >= 140 && (
+            <line
+              x1={0}
+              y1={-hh + Math.min(24, m.fondoCm * 0.26)}
+              x2={0}
+              y2={hh - 2}
+              stroke="#334155"
+              strokeWidth={1}
+              opacity={0.45}
+            />
+          )}
+        </g>
+      )}
+
+      {(m.categoria === 'comoda' ||
+        m.categoria === 'armario' ||
+        m.categoria === 'mesilla' ||
+        m.categoria === 'mueble_tv' ||
+        m.categoria === 'electrodomestico') && (
+        <g pointerEvents="none">
+          {/* Doble línea frontal (+hh) indicando hacia dónde abren cajones o puertas */}
+          <line
+            x1={-hw + 4}
+            y1={hh - 5}
+            x2={hw - 4}
+            y2={hh - 5}
+            stroke="#1e293b"
+            strokeWidth={1.6}
+            opacity={0.65}
+          />
+          <polyline
+            points={`-5,${hh - 1} 0,${hh + 4} 5,${hh - 1}`}
+            fill="none"
+            stroke="#334155"
+            strokeWidth={1.4}
+            opacity={0.75}
+          />
+        </g>
+      )}
+
+      {m.categoria === 'estanteria' && (
+        <g pointerEvents="none">
+          <line
+            x1={-hw + 4}
+            y1={hh - 4}
+            x2={hw - 4}
+            y2={hh - 4}
+            stroke="#334155"
+            strokeWidth={1.5}
+            opacity={0.7}
+          />
+          <line
+            x1={-hw + 5}
+            y1={0}
+            x2={hw - 5}
+            y2={0}
+            stroke="#334155"
+            strokeWidth={1}
+            strokeDasharray="4 4"
+            opacity={0.45}
+          />
+        </g>
+      )}
+
+      {m.categoria === 'silla' && (
+        <g pointerEvents="none">
+          <rect
+            x={-hw + 3}
+            y={-hh + 2}
+            width={m.anchoCm - 6}
+            height={Math.max(6, m.fondoCm * 0.2)}
+            rx={2}
+            fill="#1e293b"
+            fillOpacity={0.28}
+          />
+        </g>
+      )}
+
+      {(m.categoria === 'mesa' || m.categoria === 'escritorio') && (
+        <g pointerEvents="none">
+          <rect
+            x={-hw + 5}
+            y={-hh + 5}
+            width={Math.max(4, m.anchoCm - 10)}
+            height={Math.max(4, m.fondoCm - 10)}
+            fill="none"
+            stroke="#334155"
+            strokeWidth={0.9}
+            opacity={0.35}
+          />
+          {m.categoria === 'escritorio' && (
+            <line
+              x1={-hw * 0.4}
+              y1={hh - 4}
+              x2={hw * 0.4}
+              y2={hh - 4}
+              stroke="#0f172a"
+              strokeWidth={1.8}
+              opacity={0.5}
+            />
+          )}
+        </g>
+      )}
+
+      {/* Etiqueta corta legible */}
+      <text
+        x={0}
+        y={m.categoria === 'cama' ? hh * 0.28 : 0.5}
+        textAnchor="middle"
+        dominantBaseline="middle"
+        fontSize={fontSize}
+        fontWeight={700}
+        fill={hayConflicto ? '#9f1239' : '#0f172a'}
+        transform={`rotate(${-rot} 0 ${m.categoria === 'cama' ? hh * 0.28 : 0.5})`}
+        pointerEvents="none"
+      >
+        {label}
+      </text>
+    </g>
+  );
+}
+
 export const Planta2DView: React.FC<Planta2DViewProps> = ({
   planta,
   habitacionSeleccionadaId,
@@ -506,6 +988,8 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
   onCambiarOrientacion,
   elementoSeleccionado,
   onSeleccionarElemento,
+  mostrarMuebles,
+  onToggleMostrarMuebles,
   onEnfocarMedida,
   onInicioInteraccion,
   onFinInteraccion,
@@ -526,6 +1010,8 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     y: null,
   });
   const dragHabRef = useRef<DragHabitacionState | null>(null);
+  const dragMuebleRef = useRef<DragMuebleState | null>(null);
+  const [arrastrandoMuebleId, setArrastrandoMuebleId] = useState<string | null>(null);
 
   useEffect(() => {
     setGradosInput(String(orientacionNorteGrados));
@@ -887,6 +1373,102 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     onFinInteraccion?.();
   };
 
+  // --- PRIORIDAD 1B: Arrastre táctil/ratón de muebles con snap 8 cm ---
+  const handleMueblePointerDown = (
+    e: React.PointerEvent<SVGGElement>,
+    hab: Habitacion,
+    m: Mueble,
+  ) => {
+    if (modoMoverHabitaciones || !svgRef.current) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
+    if (!pt) return;
+
+    if (hab.id !== habitacionSeleccionadaId) {
+      onSeleccionarHabitacion(hab.id);
+    }
+    onSeleccionarElemento({ habitacionId: hab.id, tipo: 'mueble', id: m.id });
+    onInicioInteraccion?.();
+
+    dragMuebleRef.current = {
+      habId: hab.id,
+      muebleId: m.id,
+      pointerId: e.pointerId,
+      grabOffsetX: pt.x - (hab.x + m.xCm),
+      grabOffsetY: pt.y - (hab.y + m.yCm),
+    };
+    setArrastrandoMuebleId(m.id);
+    setGuiasSnap({ x: null, y: null });
+
+    const conf = detectarConflictosMueble(hab, m);
+    actualizarTooltipDesdeSvg(hab.x + m.xCm + m.anchoCm / 2, hab.y + m.yCm, {
+      modo: 'mover_mueble',
+      nombreHab: m.nombre,
+      anchoCm: m.anchoCm,
+      altoOFondoCm: m.fondoCm,
+      xCm: Math.round(m.xCm),
+      yCm: Math.round(m.yCm),
+      snapped: false,
+      avisoConflicto: conf.mensajes[0],
+    });
+  };
+
+  const handleMueblePointerMove = (e: React.PointerEvent<SVGGElement>) => {
+    const drag = dragMuebleRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || !svgRef.current) return;
+    e.stopPropagation();
+    const hab = planta.habitaciones.find((h) => h.id === drag.habId);
+    if (!hab) return;
+    const mueble = hab.muebles.find((item) => item.id === drag.muebleId);
+    if (!mueble) return;
+
+    const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
+    if (!pt) return;
+
+    const rawXCm = pt.x - hab.x - drag.grabOffsetX;
+    const rawYCm = pt.y - hab.y - drag.grabOffsetY;
+    const snap = calcularSnapMueble2D(hab, mueble, rawXCm, rawYCm, 8);
+    setGuiasSnap({ x: snap.guiaX, y: snap.guiaY });
+
+    const actualizado: Mueble = { ...mueble, xCm: snap.xCm, yCm: snap.yCm };
+    const habActualizada: Habitacion = {
+      ...hab,
+      muebles: hab.muebles.map((item) => (item.id === drag.muebleId ? actualizado : item)),
+    };
+    onActualizarHabitacion(habActualizada);
+
+    const conf = detectarConflictosMueble(habActualizada, actualizado);
+    actualizarTooltipDesdeSvg(
+      hab.x + actualizado.xCm + actualizado.anchoCm / 2,
+      hab.y + actualizado.yCm,
+      {
+        modo: 'mover_mueble',
+        nombreHab: actualizado.nombre,
+        anchoCm: actualizado.anchoCm,
+        altoOFondoCm: actualizado.fondoCm,
+        xCm: actualizado.xCm,
+        yCm: actualizado.yCm,
+        snapped: snap.snappedX || snap.snappedY,
+        avisoConflicto: conf.mensajes[0],
+      },
+    );
+  };
+
+  const handleMueblePointerUp = (e: React.PointerEvent<SVGGElement>) => {
+    const drag = dragMuebleRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragMuebleRef.current = null;
+    setArrastrandoMuebleId(null);
+    setGuiasSnap({ x: null, y: null });
+    setTooltipArrastre(null);
+    onFinInteraccion?.();
+  };
+
   // --- PRIORIDADES 2 y 3: Selección exacta punto-en-polígono (< 6 px) y Paneo / Zoom (>= 6 px) ---
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const gestureRef = useRef<{
@@ -970,7 +1552,14 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
   };
 
   const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (dragHuecoRef.current || resizeHuecoRef.current || resizeElemRef.current) return;
+    if (
+      dragHuecoRef.current ||
+      resizeHuecoRef.current ||
+      resizeElemRef.current ||
+      dragMuebleRef.current
+    ) {
+      return;
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
@@ -1019,7 +1608,14 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
   };
 
   const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (dragHuecoRef.current || resizeHuecoRef.current || resizeElemRef.current) return;
+    if (
+      dragHuecoRef.current ||
+      resizeHuecoRef.current ||
+      resizeElemRef.current ||
+      dragMuebleRef.current
+    ) {
+      return;
+    }
 
     if (dragHabRef.current && dragHabRef.current.pointerId === e.pointerId && svgRef.current) {
       pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -1106,7 +1702,14 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
   };
 
   const handleSvgPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (dragHuecoRef.current || resizeHuecoRef.current || resizeElemRef.current) return;
+    if (
+      dragHuecoRef.current ||
+      resizeHuecoRef.current ||
+      resizeElemRef.current ||
+      dragMuebleRef.current
+    ) {
+      return;
+    }
     pointersRef.current.delete(e.pointerId);
 
     if (dragHabRef.current && dragHabRef.current.pointerId === e.pointerId) {
@@ -1228,6 +1831,21 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
           )}
         </button>
 
+        <button
+          type="button"
+          onClick={onToggleMostrarMuebles}
+          aria-pressed={mostrarMuebles}
+          title={mostrarMuebles ? 'Ocultar muebles (ver casa vacía)' : 'Mostrar muebles'}
+          className={`pointer-events-auto inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold shadow-sm backdrop-blur transition ${
+            mostrarMuebles
+              ? 'border-sky-300 bg-sky-50/95 text-sky-800 hover:bg-sky-100'
+              : 'border-slate-200 bg-white/95 text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <Armchair className="h-4 w-4" />
+          <span>Mostrar muebles</span>
+        </button>
+
         <div className="hidden sm:flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white/90 px-3 py-2 text-xs text-slate-600 shadow-sm backdrop-blur">
           <span className="font-semibold text-slate-800">{planta.nombre}</span>
           <span>·</span>
@@ -1256,8 +1874,28 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                 <span>{etiquetaParedTooltip(tooltipArrastre.avisoAbierta)} es abierta</span>
               </div>
             )}
+            {tooltipArrastre.avisoConflicto && (
+              <div className="flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-800 shadow-md">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>{tooltipArrastre.avisoConflicto}</span>
+              </div>
+            )}
             <div className="whitespace-nowrap rounded-xl bg-slate-900/95 px-3 py-1.5 text-xs font-bold text-white shadow-lg ring-1 ring-white/15">
-              {tooltipArrastre.modo === 'mover_habitacion' ? (
+              {tooltipArrastre.modo === 'mover_mueble' ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="text-slate-200">{tooltipArrastre.nombreHab}</span>
+                  <span className="text-slate-500">·</span>
+                  <span className="text-sky-300">
+                    X: {tooltipArrastre.xCm} | Y: {tooltipArrastre.yCm} cm
+                  </span>
+                  {tooltipArrastre.snapped && (
+                    <span className="ml-1 inline-flex items-center gap-0.5 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] text-amber-300">
+                      <Magnet className="h-3 w-3" />
+                      Imán
+                    </span>
+                  )}
+                </span>
+              ) : tooltipArrastre.modo === 'mover_habitacion' ? (
                 <span className="inline-flex items-center gap-1.5">
                   <span className="text-slate-300">{tooltipArrastre.nombreHab}</span>
                   <span className="text-slate-500">·</span>
@@ -1450,7 +2088,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
         <svg
           ref={svgRef}
           className={`h-full w-full flex-1 select-none ${
-            arrastrandoHuecoId || arrastrandoHabId
+            arrastrandoHuecoId || arrastrandoHabId || arrastrandoMuebleId
               ? 'cursor-grabbing'
               : paneando
                 ? 'cursor-grabbing'
@@ -1866,6 +2504,102 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
               </g>
             );
           })()}
+
+          {/* 4B. Muebles a escala (debajo de puertas/ventanas/tiradores para no bloquear nunca huecos) */}
+          {mostrarMuebles && (
+            <g pointerEvents={modoMoverHabitaciones ? 'none' : undefined}>
+              {planta.habitaciones.map((hab) =>
+                hab.muebles.map((m) => {
+                  const sel =
+                    elementoSeleccionado?.habitacionId === hab.id &&
+                    elementoSeleccionado.tipo === 'mueble' &&
+                    elementoSeleccionado.id === m.id;
+                  const conf = detectarConflictosMueble(hab, m);
+                  const hayConflicto = conf.fueraDeHabitacion || conf.invadeBarrido;
+                  const dragging = arrastrandoMuebleId === m.id;
+                  return (
+                    <g
+                      key={`mueble-2d-${m.id}`}
+                      style={{
+                        cursor: modoMoverHabitaciones
+                          ? 'move'
+                          : dragging
+                            ? 'grabbing'
+                            : 'grab',
+                      }}
+                      onPointerDown={(e) => handleMueblePointerDown(e, hab, m)}
+                      onPointerMove={handleMueblePointerMove}
+                      onPointerUp={handleMueblePointerUp}
+                      onPointerCancel={handleMueblePointerUp}
+                    >
+                      <title>
+                        {`${m.nombre} (${m.anchoCm}×${m.fondoCm}×${m.altoCm} cm)${hayConflicto ? ` · ⚠ ${conf.mensajes.join(' / ')}` : ''}`}
+                      </title>
+                      {renderMuebleVisual2D(hab, m, sel, hayConflicto)}
+                    </g>
+                  );
+                }),
+              )}
+
+              {/* Cotas temporales de paso libre alrededor del mueble seleccionado o arrastrado */}
+              {habitacionSeleccionada &&
+                elementoSeleccionado?.habitacionId === habitacionSeleccionada.id &&
+                elementoSeleccionado.tipo === 'mueble' &&
+                (() => {
+                  const muebleSel = habitacionSeleccionada.muebles.find(
+                    (item) => item.id === elementoSeleccionado.id,
+                  );
+                  if (!muebleSel) return null;
+                  const cotas = calcularCotasPasoLibreMueble(habitacionSeleccionada, muebleSel);
+                  return (
+                    <g pointerEvents="none">
+                      {cotas.map((c) => {
+                        const comodo = c.distanciaCm >= 60;
+                        const color = comodo ? '#059669' : '#d97706';
+                        const mx = (c.x1 + c.x2) / 2;
+                        const my = (c.y1 + c.y2) / 2;
+                        const txt = `${c.distanciaCm} cm`;
+                        const pw = Math.max(38, txt.length * 6.2 + 8);
+                        return (
+                          <g key={`paso-${c.lado}`}>
+                            <line
+                              x1={c.x1}
+                              y1={c.y1}
+                              x2={c.x2}
+                              y2={c.y2}
+                              stroke={color}
+                              strokeWidth={1.6}
+                              strokeDasharray="4 3"
+                            />
+                            <circle cx={c.x1} cy={c.y1} r={2.5} fill={color} />
+                            <circle cx={c.x2} cy={c.y2} r={2.5} fill={color} />
+                            <rect
+                              x={mx - pw / 2}
+                              y={my - 8.5}
+                              width={pw}
+                              height={17}
+                              rx={4}
+                              fill={color}
+                            />
+                            <text
+                              x={mx}
+                              y={my + 0.5}
+                              textAnchor="middle"
+                              dominantBaseline="middle"
+                              fontSize={9.5}
+                              fontWeight={700}
+                              fill="#ffffff"
+                            >
+                              {txt}
+                            </text>
+                          </g>
+                        );
+                      })}
+                    </g>
+                  );
+                })()}
+            </g>
+          )}
 
           {/* 5. PRIORIDAD 1 y 0: Elementos arquitectónicos, puertas, ventanas y tiradores de la habitación seleccionada */}
           {habitacionSeleccionada && (

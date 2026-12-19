@@ -2,11 +2,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlignHorizontalJustifyCenter,
   AlertTriangle,
+  Armchair,
   ChevronDown,
   ChevronRight,
+  Copy,
   DoorOpen,
   Layers,
+  Paintbrush,
+  Palette,
   Plus,
+  RotateCw,
   Square,
   Trash2,
   Wrench,
@@ -16,10 +21,13 @@ import {
 import {
   AnclajeElemento,
   CampoMedidaHabitacion,
+  CategoriaMueble,
   DeslizamientoCorredera,
+  ETIQUETAS_CATEGORIA_MUEBLE,
   ETIQUETAS_ELEMENTO,
   ETIQUETAS_INSTALACION,
   ETIQUETAS_TIPO_HABITACION,
+  ETIQUETAS_USO_PINTURA,
   ElementoArquitectonico,
   ElementoSeleccionado,
   EsquinaRecorte,
@@ -27,6 +35,8 @@ import {
   IdPared,
   InstalacionElectrica,
   LadoBisagra,
+  Mueble,
+  MuestraPintura,
   ParedInstalacion,
   Planta,
   Puerta,
@@ -39,12 +49,17 @@ import {
   TipoHabitacion,
   TipoInstalacion,
   TipoPared,
+  UsoPintura,
   Ventana,
   VistaActiva,
   ZonaTecho,
+  normalizarHexColor,
+  obtenerColorTechoHabitacion,
+  obtenerColorZonaTecho,
   obtenerParedSegura,
   resolverAperturaPuerta,
   resolverAperturaVentana,
+  resolverConfigSofaL,
   resolverTamanoInstalacion,
 } from '../types/casa';
 import {
@@ -62,6 +77,12 @@ import {
   ModoRedimensionado,
   aplicarRedimensionadoRigidoEnPlanta,
 } from '../utils/desplazamientoRigido';
+import {
+  PLANTILLAS_MUEBLES,
+  PlantillaMueble,
+  crearMuebleDesdePlantilla,
+  detectarConflictosMueble,
+} from '../utils/muebles';
 import { generarId } from '../utils/storage';
 
 interface RoomEditorPanelProps {
@@ -74,6 +95,9 @@ interface RoomEditorPanelProps {
   elementoSeleccionado?: ElementoSeleccionado | null;
   onSeleccionarElemento?: (sel: ElementoSeleccionado | null) => void;
   focoCampo?: SolicitudFocoCampo | null;
+  paletaPinturas: MuestraPintura[];
+  onActualizarPaletaPinturas: (paleta: MuestraPintura[]) => void;
+  onPintarTodasParedesPlanta: (colorHex: string) => void;
   onSeleccionarHabitacion: (id: string) => void;
   onActualizarHabitacion: (hab: Habitacion) => void;
   onActualizarHabitacionesPlanta: (habitaciones: Habitacion[]) => void;
@@ -480,6 +504,9 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
   elementoSeleccionado,
   onSeleccionarElemento,
   focoCampo,
+  paletaPinturas,
+  onActualizarPaletaPinturas,
+  onPintarTodasParedesPlanta,
   onSeleccionarHabitacion,
   onActualizarHabitacion,
   onActualizarHabitacionesPlanta,
@@ -497,13 +524,16 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
   const highlightTimerRef = useRef<number | null>(null);
 
   const [secciones, setSecciones] = useState<Record<string, boolean>>({
+    paleta: false,
     paredes: false,
     zonasTecho: false,
     puertas: false,
     ventanas: false,
     instalaciones: false,
     elementos: false,
+    muebles: false,
   });
+  const [catalogoMueblesAbierto, setCatalogoMueblesAbierto] = useState(false);
   const [fichasAbiertas, setFichasAbiertas] = useState<Record<string, boolean>>({});
   const [ultimoCreadoId, setUltimoCreadoId] = useState<string | null>(null);
   const itemRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -567,6 +597,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
       ventana: 'ventanas',
       instalacion: 'instalaciones',
       elemento: 'elementos',
+      mueble: 'muebles',
     };
     const sec = mapSeccion[elementoSeleccionado.tipo];
     setSecciones((s) => ({ ...s, [sec]: true }));
@@ -684,8 +715,56 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
   };
 
   // --- Helpers CRUD ---
+  const addMuestraPintura = () => {
+    const nueva: MuestraPintura = {
+      id: generarId('pintura'),
+      nombre: `Color ${paletaPinturas.length + 1}`,
+      codigo: '',
+      colorHex: '#E5E0D8',
+      uso: 'pared',
+      rendimientoM2PorLitro: 10,
+      manos: 2,
+    };
+    onActualizarPaletaPinturas([...paletaPinturas, nueva]);
+    setSecciones((s) => ({ ...s, paleta: true }));
+    setFichasAbiertas((prev) => ({ ...prev, [nueva.id]: true }));
+    setUltimoCreadoId(nueva.id);
+  };
+
+  const pintarTodasParedesHabitacion = (colorHex: string) => {
+    if (!habitacion) return;
+    const hex = normalizarHexColor(colorHex, '#F5F5F0');
+    const segs = getGeometriaHabitacion(habitacion).segmentosPared;
+    const nuevasParedes = { ...habitacion.paredes };
+    for (const s of segs) {
+      nuevasParedes[s.id] = {
+        ...obtenerParedSegura(habitacion, s.id),
+        colorHex: hex,
+      };
+    }
+    patchHab({ paredes: nuevasParedes });
+  };
+
+  const pintarTechoHabitacion = (colorHex: string) => {
+    if (!habitacion) return;
+    const hex = normalizarHexColor(colorHex, '#F8F8F6');
+    patchHab({ techoColorHex: hex, colorTechoHex: hex });
+  };
+
+  const solicitarPintarPlanta = (colorHex: string) => {
+    const hex = normalizarHexColor(colorHex, '#F5F5F0');
+    if (
+      window.confirm(
+        `¿Aplicar el color ${hex} a todas las paredes de ${planta.nombre}? (Podrás revertirlo con Deshacer)`,
+      )
+    ) {
+      onPintarTodasParedesPlanta(hex);
+    }
+  };
+
   const addZonaTecho = () => {
     if (!habitacion) return;
+    const techoHex = obtenerColorTechoHabitacion(habitacion);
     const nueva: ZonaTecho = {
       id: generarId('ztecho'),
       nombre: `Falso techo ${habitacion.zonasTecho.length + 1}`,
@@ -694,7 +773,8 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
       anchoCm: Math.min(120, habitacion.anchoCm),
       largoCm: Math.min(120, habitacion.largoCm),
       alturaCm: Math.max(200, habitacion.alturaTechoCm - 25),
-      colorHex: '#E0F2FE',
+      colorHex: techoHex,
+      colorTechoHex: techoHex,
       medidaConfirmada: false,
     };
     patchHab({ zonasTecho: [...habitacion.zonasTecho, nueva] });
@@ -808,6 +888,27 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
     };
     patchHab({ elementosArquitectonicos: [...habitacion.elementosArquitectonicos, nuevo] });
     abrirFichaNueva('elementos', nuevo.id, 'elemento');
+  };
+
+  const addMuebleDesdePlantilla = (plantilla: PlantillaMueble) => {
+    if (!habitacion) return;
+    const nuevo = crearMuebleDesdePlantilla(habitacion, plantilla);
+    patchHab({ muebles: [...habitacion.muebles, nuevo] });
+    setCatalogoMueblesAbierto(false);
+    abrirFichaNueva('muebles', nuevo.id, 'mueble');
+  };
+
+  const duplicarMueble = (m: Mueble) => {
+    if (!habitacion) return;
+    const copia: Mueble = {
+      ...m,
+      id: generarId('mueble'),
+      nombre: `${m.nombre} (copia)`,
+      xCm: Math.round(m.xCm + 20),
+      yCm: Math.round(m.yCm + 20),
+    };
+    patchHab({ muebles: [...habitacion.muebles, copia] });
+    abrirFichaNueva('muebles', copia.id, 'mueble');
   };
 
   return (
@@ -1259,27 +1360,231 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                 </label>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <label className="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700">
-                  <span>Color suelo</span>
-                  <input
-                    type="color"
-                    value={habitacion.sueloColorHex}
-                    onChange={(e) => patchHab({ sueloColorHex: e.target.value })}
-                    className="h-7 w-10 cursor-pointer rounded border-0 bg-transparent"
-                  />
-                </label>
-                <label className="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700">
-                  <span>Color techo</span>
-                  <input
-                    type="color"
-                    value={habitacion.techoColorHex}
-                    onChange={(e) => patchHab({ techoColorHex: e.target.value })}
-                    className="h-7 w-10 cursor-pointer rounded border-0 bg-transparent"
-                  />
-                </label>
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700">
+                    <span>Color suelo</span>
+                    <input
+                      type="color"
+                      value={habitacion.sueloColorHex}
+                      onChange={(e) => patchHab({ sueloColorHex: e.target.value })}
+                      className="h-7 w-10 cursor-pointer rounded border-0 bg-transparent"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700">
+                    <span>Color techo</span>
+                    <input
+                      type="color"
+                      value={obtenerColorTechoHabitacion(habitacion)}
+                      onChange={(e) => pintarTechoHabitacion(e.target.value)}
+                      className="h-7 w-10 cursor-pointer rounded border-0 bg-transparent"
+                    />
+                  </label>
+                </div>
+
+                {/* Muestras rápidas para techo de esta habitación */}
+                {!habitacion.esExterior && paletaPinturas.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-50 px-2.5 py-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                      Techo rápido:
+                    </span>
+                    {paletaPinturas.map((m) => {
+                      const hex = normalizarHexColor(m.colorHex);
+                      const activo = obtenerColorTechoHabitacion(habitacion) === hex;
+                      return (
+                        <button
+                          key={`techo-sw-${m.id}`}
+                          type="button"
+                          onClick={() => pintarTechoHabitacion(hex)}
+                          title={`Pintar techo: ${m.nombre} (${hex})`}
+                          className={`h-6 w-6 rounded-full border shadow-xs transition hover:scale-110 ${
+                            activo
+                              ? 'border-sky-600 ring-2 ring-sky-400/70'
+                              : 'border-slate-300'
+                          }`}
+                          style={{ backgroundColor: hex }}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
+
+            {/* 0. Paleta de pinturas del proyecto */}
+            <AccordionSection
+              title="Paleta de pinturas"
+              count={paletaPinturas.length}
+              icon={<Palette className="h-4 w-4" />}
+              open={secciones.paleta}
+              onToggle={() => toggle('paleta')}
+              onAdd={addMuestraPintura}
+              addLabel="Muestra"
+            >
+              {paletaPinturas.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  Sin muestras guardadas. Pulsa «+ Muestra» para añadir un color de pintura con su
+                  rendimiento y manos.
+                </p>
+              ) : (
+                paletaPinturas.map((m, idx) => {
+                  const abierta = fichasAbiertas[m.id] ?? false;
+                  const updateM = (parcial: Partial<MuestraPintura>) =>
+                    onActualizarPaletaPinturas(
+                      paletaPinturas.map((item, i) => (i === idx ? { ...item, ...parcial } : item)),
+                    );
+                  const removeM = () =>
+                    onActualizarPaletaPinturas(paletaPinturas.filter((_, i) => i !== idx));
+
+                  return (
+                    <div
+                      key={m.id}
+                      ref={(el) => {
+                        itemRefs.current[m.id] = el;
+                      }}
+                      className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="h-6 w-6 shrink-0 rounded-lg border border-slate-300 shadow-xs"
+                          style={{ backgroundColor: m.colorHex }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => toggleFicha(m.id)}
+                          className="flex min-h-[34px] flex-1 items-center gap-1.5 text-left text-xs font-bold text-slate-800"
+                        >
+                          {abierta ? (
+                            <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
+                          )}
+                          <span className="truncate">{m.nombre}</span>
+                          {m.codigo && (
+                            <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                              {m.codigo}
+                            </span>
+                          )}
+                          <span className="ml-auto font-mono text-[10px] text-slate-500">
+                            {m.manos}m · {m.rendimientoM2PorLitro}m²/L
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={removeM}
+                          aria-label={`Eliminar pintura ${m.nombre}`}
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-rose-600 hover:bg-rose-100"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+
+                      {abierta && (
+                        <div className="space-y-2 border-t border-slate-200 pt-2">
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="flex flex-col gap-1">
+                              <span className="text-[10px] font-semibold uppercase text-slate-500">
+                                Nombre
+                              </span>
+                              <input
+                                type="text"
+                                value={m.nombre}
+                                onChange={(e) => updateM({ nombre: e.target.value })}
+                                className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-900"
+                              />
+                            </label>
+                            <label className="flex flex-col gap-1">
+                              <span className="text-[10px] font-semibold uppercase text-slate-500">
+                                Código / Ref.
+                              </span>
+                              <input
+                                type="text"
+                                placeholder="ej. RAL 9010"
+                                value={m.codigo ?? ''}
+                                onChange={(e) =>
+                                  updateM({
+                                    codigo: e.target.value.trim() === '' ? undefined : e.target.value,
+                                  })
+                                }
+                                className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-800"
+                              />
+                            </label>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="flex flex-col gap-1">
+                              <span className="text-[10px] font-semibold uppercase text-slate-500">
+                                Color HEX
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="color"
+                                  value={normalizarHexColor(m.colorHex, '#F8F8F6')}
+                                  onChange={(e) =>
+                                    updateM({ colorHex: normalizarHexColor(e.target.value) })
+                                  }
+                                  className="h-9 w-10 shrink-0 cursor-pointer rounded border border-slate-300 bg-white p-0.5"
+                                />
+                                <input
+                                  type="text"
+                                  value={m.colorHex}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    if (/^#[0-9a-fA-F]{0,6}$/.test(raw)) {
+                                      updateM({ colorHex: raw.toUpperCase() });
+                                    }
+                                  }}
+                                  onBlur={() =>
+                                    updateM({ colorHex: normalizarHexColor(m.colorHex, '#F8F8F6') })
+                                  }
+                                  className="min-h-[36px] w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-mono text-xs font-bold text-slate-800"
+                                />
+                              </div>
+                            </label>
+
+                            <label className="flex flex-col gap-1">
+                              <span className="text-[10px] font-semibold uppercase text-slate-500">
+                                Uso
+                              </span>
+                              <select
+                                value={m.uso}
+                                onChange={(e) => updateM({ uso: e.target.value as UsoPintura })}
+                                className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-800"
+                              >
+                                {(Object.keys(ETIQUETAS_USO_PINTURA) as UsoPintura[]).map((u) => (
+                                  <option key={u} value={u}>
+                                    {ETIQUETAS_USO_PINTURA[u]}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <DecimalField
+                              label="Rendimiento"
+                              value={m.rendimientoM2PorLitro}
+                              min={1}
+                              max={30}
+                              suffix="m²/L"
+                              onChange={(v) => updateM({ rendimientoM2PorLitro: Math.max(1, v) })}
+                            />
+                            <DecimalField
+                              label="Manos"
+                              value={m.manos}
+                              min={1}
+                              max={6}
+                              suffix="capas"
+                              onChange={(v) => updateM({ manos: Math.max(1, Math.round(v)) })}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </AccordionSection>
 
             {/* 1. Paredes (4 en rectangular, 6 en L) */}
             {(() => {
@@ -1338,11 +1643,71 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                             </button>
                             <input
                               type="color"
-                              value={p.colorHex}
-                              onChange={(e) => updatePared({ ...p, colorHex: e.target.value })}
-                              className="h-6 w-9 cursor-pointer rounded border-0 bg-transparent"
+                              value={normalizarHexColor(p.colorHex, '#F5F5F0')}
+                              onChange={(e) =>
+                                updatePared({
+                                  ...p,
+                                  colorHex: normalizarHexColor(e.target.value, '#F5F5F0'),
+                                })
+                              }
+                              title="Selector de color libre"
+                              className="h-7 w-9 cursor-pointer rounded border-0 bg-transparent"
                             />
                           </div>
+
+                          {/* Muestras rápidas de paletaPinturas */}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {paletaPinturas.map((m) => {
+                              const hex = normalizarHexColor(m.colorHex);
+                              const match = normalizarHexColor(p.colorHex) === hex;
+                              return (
+                                <button
+                                  key={`p-sw-${seg.id}-${m.id}`}
+                                  type="button"
+                                  onClick={() => updatePared({ ...p, colorHex: hex })}
+                                  title={`${m.nombre}${m.codigo ? ` (${m.codigo})` : ''} · ${hex}`}
+                                  className={`h-7 w-7 rounded-full border shadow-xs transition hover:scale-110 ${
+                                    match
+                                      ? 'border-sky-600 ring-2 ring-sky-400/70'
+                                      : 'border-slate-300'
+                                  }`}
+                                  style={{ backgroundColor: hex }}
+                                />
+                              );
+                            })}
+                            <span className="ml-auto font-mono text-[10px] font-semibold text-slate-500">
+                              {normalizarHexColor(p.colorHex)}
+                            </span>
+                          </div>
+
+                          {esActiva && (
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => pintarTodasParedesHabitacion(p.colorHex)}
+                                className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-sky-200 bg-white px-2 py-1 text-[11px] font-semibold text-sky-800 hover:bg-sky-50"
+                              >
+                                <Paintbrush className="h-3 w-3" />
+                                Todas paredes hab.
+                              </button>
+                              {!habitacion.esExterior && (
+                                <button
+                                  type="button"
+                                  onClick={() => pintarTechoHabitacion(p.colorHex)}
+                                  className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                                >
+                                  Pintar techo hab.
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => solicitarPintarPlanta(p.colorHex)}
+                                className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-amber-200 bg-amber-50/70 px-2 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                              >
+                                Todas paredes planta
+                              </button>
+                            </div>
+                          )}
                           <div className="grid grid-cols-2 gap-2">
                             <select
                               value={p.tipo}
@@ -1478,15 +1843,48 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                     onChange={(v) => updateZ({ y: v })}
                                   />
                                   <label className="flex items-center justify-between self-end rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700">
-                                    <span>Color</span>
+                                    <span>Color techo</span>
                                     <input
                                       type="color"
-                                      value={z.colorHex}
-                                      onChange={(e) => updateZ({ colorHex: e.target.value })}
+                                      value={obtenerColorZonaTecho(
+                                        z,
+                                        obtenerColorTechoHabitacion(habitacion),
+                                      )}
+                                      onChange={(e) => {
+                                        const hex = normalizarHexColor(e.target.value);
+                                        updateZ({ colorHex: hex, colorTechoHex: hex });
+                                      }}
                                       className="h-6 w-8 cursor-pointer rounded border-0 bg-transparent"
                                     />
                                   </label>
                                 </div>
+                                {paletaPinturas.length > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                    {paletaPinturas.map((m) => {
+                                      const hex = normalizarHexColor(m.colorHex);
+                                      const cur = obtenerColorZonaTecho(
+                                        z,
+                                        obtenerColorTechoHabitacion(habitacion),
+                                      );
+                                      return (
+                                        <button
+                                          key={`zt-sw-${z.id}-${m.id}`}
+                                          type="button"
+                                          onClick={() =>
+                                            updateZ({ colorHex: hex, colorTechoHex: hex })
+                                          }
+                                          title={`${m.nombre} (${hex})`}
+                                          className={`h-6 w-6 rounded-full border shadow-xs transition hover:scale-110 ${
+                                            cur === hex
+                                              ? 'border-indigo-600 ring-2 ring-indigo-400/70'
+                                              : 'border-slate-300'
+                                          }`}
+                                          style={{ backgroundColor: hex }}
+                                        />
+                                      );
+                                    })}
+                                  </div>
+                                )}
                               </>
                             )}
                           </div>
@@ -2315,6 +2713,433 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                   />
                                 </div>
                               </>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </AccordionSection>
+
+                  {/* 7. Muebles a medida (sincronizados en 2D, Alzado y 3D) */}
+                  <AccordionSection
+                    title="Muebles"
+                    count={habitacion.muebles.length}
+                    icon={<Armchair className="h-4 w-4" />}
+                    open={secciones.muebles}
+                    onToggle={() => toggle('muebles')}
+                    onAdd={() => {
+                      setSecciones((s) => ({ ...s, muebles: true }));
+                      setCatalogoMueblesAbierto((v) => !v);
+                    }}
+                    addLabel="Añadir mueble"
+                  >
+                    {catalogoMueblesAbierto && (
+                      <div className="space-y-2 rounded-xl border border-sky-200 bg-sky-50/70 p-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-bold uppercase tracking-wide text-sky-900">
+                            Elige una plantilla (100 % editable)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setCatalogoMueblesAbierto(false)}
+                            className="rounded-lg p-1 text-slate-500 hover:bg-white"
+                            aria-label="Cerrar catálogo"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {PLANTILLAS_MUEBLES.map((pl) => (
+                            <button
+                              key={pl.id}
+                              type="button"
+                              onClick={() => addMuebleDesdePlantilla(pl)}
+                              className="flex flex-col items-start gap-0.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-left transition hover:border-sky-400 hover:bg-sky-50"
+                            >
+                              <div className="flex w-full items-center gap-1.5">
+                                <span
+                                  className="h-3 w-3 shrink-0 rounded-sm border border-slate-300"
+                                  style={{ backgroundColor: pl.colorHex }}
+                                />
+                                <span className="truncate text-xs font-bold text-slate-900">
+                                  {pl.nombre}
+                                </span>
+                              </div>
+                              <span className="font-mono text-[10px] text-slate-500">
+                                {pl.anchoCm}×{pl.fondoCm}×{pl.altoCm} cm
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {habitacion.muebles.length === 0 ? (
+                      <p className="text-xs text-slate-500">
+                        Sin muebles en esta estancia. Pulsa «+ Añadir mueble» para insertar una
+                        plantilla editable al centímetro.
+                      </p>
+                    ) : (
+                      habitacion.muebles.map((m, idx) => {
+                        const abierta = fichasAbiertas[m.id] ?? false;
+                        const seleccionado =
+                          elementoSeleccionado?.habitacionId === habitacion.id &&
+                          elementoSeleccionado.tipo === 'mueble' &&
+                          elementoSeleccionado.id === m.id;
+                        const conflictos = detectarConflictosMueble(habitacion, m);
+                        const hayConflicto =
+                          conflictos.fueraDeHabitacion || conflictos.invadeBarrido;
+
+                        const cfgSofa = resolverConfigSofaL(m);
+                        const updateM = (parcial: Partial<Mueble>) => {
+                          const combinado: Mueble = { ...m, ...parcial };
+                          // Validación automática para sofá en L: garantizar al menos 20 cm de hueco interior
+                          if (combinado.categoria === 'sofa' && combinado.formaSofa === 'L') {
+                            combinado.anchoCm = Math.max(60, combinado.anchoCm);
+                            combinado.fondoCm = Math.max(60, combinado.fondoCm);
+                            const fpRaw = combinado.fondoBrazoPrincipalCm ?? 95;
+                            const asRaw = combinado.anchoBrazoSecundarioCm ?? 95;
+                            combinado.fondoBrazoPrincipalCm = Math.max(
+                              20,
+                              Math.min(combinado.fondoCm - 20, fpRaw),
+                            );
+                            combinado.anchoBrazoSecundarioCm = Math.max(
+                              20,
+                              Math.min(combinado.anchoCm - 20, asRaw),
+                            );
+                            combinado.ladoBrazoL = combinado.ladoBrazoL ?? 'izquierda';
+                            combinado.respaldoEnBrazoL = combinado.respaldoEnBrazoL ?? true;
+                          }
+                          patchHab({
+                            muebles: habitacion.muebles.map((item, i) =>
+                              i === idx ? combinado : item,
+                            ),
+                          });
+                        };
+                        const removeM = () => {
+                          if (seleccionado) onSeleccionarElemento?.(null);
+                          patchHab({
+                            muebles: habitacion.muebles.filter((_, i) => i !== idx),
+                          });
+                        };
+
+                        return (
+                          <div
+                            key={m.id}
+                            ref={(el) => {
+                              itemRefs.current[m.id] = el;
+                            }}
+                            className={`space-y-2 rounded-xl border p-2.5 transition ${
+                              hayConflicto
+                                ? 'border-rose-300 bg-rose-50/60'
+                                : seleccionado || ultimoCreadoId === m.id
+                                  ? 'border-sky-400 bg-sky-50/70 ring-2 ring-sky-400/30'
+                                  : 'border-slate-200 bg-slate-50/70'
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className="h-5 w-5 shrink-0 rounded-md border border-slate-300"
+                                style={{ backgroundColor: m.colorHex }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => toggleFicha(m.id, 'mueble')}
+                                className="flex min-h-[34px] flex-1 items-center gap-1.5 text-left text-xs font-bold text-slate-800"
+                              >
+                                {abierta ? (
+                                  <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
+                                ) : (
+                                  <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
+                                )}
+                                <span className="truncate">{m.nombre}</span>
+                                <span className="ml-auto font-mono text-[10px] text-slate-500">
+                                  {m.anchoCm}×{m.fondoCm}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateM({ rotacionGrados: (m.rotacionGrados + 90) % 360 })
+                                }
+                                title="Rotar 90°"
+                                aria-label={`Rotar ${m.nombre} 90 grados`}
+                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                              >
+                                <RotateCw className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={removeM}
+                                title="Eliminar mueble"
+                                aria-label={`Eliminar ${m.nombre}`}
+                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-rose-600 hover:bg-rose-100"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+
+                            {hayConflicto && (
+                              <div className="flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1.5 text-[11px] font-semibold text-rose-800">
+                                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                                <span>{conflictos.mensajes.join(' · ')}</span>
+                              </div>
+                            )}
+
+                            {abierta && (
+                              <div className="space-y-2 border-t border-slate-200/80 pt-2">
+                                <div className="grid grid-cols-2 gap-2">
+                                  <label className="flex flex-col gap-1">
+                                    <span className="text-[10px] font-semibold uppercase text-slate-500">
+                                      Nombre
+                                    </span>
+                                    <input
+                                      type="text"
+                                      value={m.nombre}
+                                      onChange={(e) => updateM({ nombre: e.target.value })}
+                                      className="min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-900"
+                                    />
+                                  </label>
+                                  <label className="flex flex-col gap-1">
+                                    <span className="text-[10px] font-semibold uppercase text-slate-500">
+                                      Categoría
+                                    </span>
+                                    <select
+                                      value={m.categoria}
+                                      onChange={(e) =>
+                                        updateM({ categoria: e.target.value as CategoriaMueble })
+                                      }
+                                      className="min-h-[38px] rounded-xl border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-800"
+                                    >
+                                      {(
+                                        Object.keys(ETIQUETAS_CATEGORIA_MUEBLE) as CategoriaMueble[]
+                                      ).map((cat) => (
+                                        <option key={cat} value={cat}>
+                                          {ETIQUETAS_CATEGORIA_MUEBLE[cat]}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                </div>
+
+                                <div className="grid grid-cols-3 gap-2">
+                                  <DecimalField
+                                    label={cfgSofa.esL ? 'Brazo ppal.' : 'Ancho'}
+                                    value={m.anchoCm}
+                                    min={cfgSofa.esL ? 60 : 10}
+                                    onChange={(v) =>
+                                      updateM({ anchoCm: Math.max(cfgSofa.esL ? 60 : 10, v) })
+                                    }
+                                  />
+                                  <DecimalField
+                                    label={cfgSofa.esL ? 'Brazo lat.' : 'Fondo'}
+                                    value={m.fondoCm}
+                                    min={cfgSofa.esL ? 60 : 10}
+                                    onChange={(v) =>
+                                      updateM({ fondoCm: Math.max(cfgSofa.esL ? 60 : 10, v) })
+                                    }
+                                  />
+                                  <DecimalField
+                                    label="Alto"
+                                    value={m.altoCm}
+                                    min={5}
+                                    onChange={(v) => updateM({ altoCm: Math.max(5, v) })}
+                                  />
+                                </div>
+
+                                {/* Configuración específica para sofás: Recto vs En L (rinconera / chaise longue) */}
+                                {m.categoria === 'sofa' && (
+                                  <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-2.5">
+                                    <div>
+                                      <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                                        Forma del sofá
+                                      </span>
+                                      <div className="mt-1 grid grid-cols-2 gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => updateM({ formaSofa: 'recto' })}
+                                          className={`min-h-[34px] rounded-lg px-2 py-1 text-xs font-bold transition ${
+                                            !cfgSofa.esL
+                                              ? 'bg-slate-900 text-white shadow-xs'
+                                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                          }`}
+                                        >
+                                          Recto
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (cfgSofa.esL) return;
+                                            const nuevoAncho = Math.max(m.anchoCm, 220);
+                                            const nuevoFondo = Math.max(m.fondoCm, 180);
+                                            updateM({
+                                              formaSofa: 'L',
+                                              anchoCm: nuevoAncho,
+                                              fondoCm: nuevoFondo,
+                                              fondoBrazoPrincipalCm: Math.min(95, nuevoFondo - 20),
+                                              anchoBrazoSecundarioCm: Math.min(95, nuevoAncho - 20),
+                                              ladoBrazoL: m.ladoBrazoL ?? 'izquierda',
+                                              respaldoEnBrazoL: m.respaldoEnBrazoL ?? true,
+                                            });
+                                          }}
+                                          className={`min-h-[34px] rounded-lg px-2 py-1 text-xs font-bold transition ${
+                                            cfgSofa.esL
+                                              ? 'bg-sky-600 text-white shadow-xs'
+                                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                          }`}
+                                        >
+                                          En L (rinconera)
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    {cfgSofa.esL && (
+                                      <div className="space-y-2 border-t border-slate-100 pt-2">
+                                        <div className="grid grid-cols-2 gap-2">
+                                          <DecimalField
+                                            label="Prof. brazo ppal."
+                                            value={cfgSofa.fondoBrazoPrincipalCm}
+                                            min={20}
+                                            max={Math.max(20, m.fondoCm - 20)}
+                                            onChange={(v) =>
+                                              updateM({ fondoBrazoPrincipalCm: v })
+                                            }
+                                          />
+                                          <DecimalField
+                                            label="Prof. brazo lat."
+                                            value={cfgSofa.anchoBrazoSecundarioCm}
+                                            min={20}
+                                            max={Math.max(20, m.anchoCm - 20)}
+                                            onChange={(v) =>
+                                              updateM({ anchoBrazoSecundarioCm: v })
+                                            }
+                                          />
+                                        </div>
+
+                                        <div>
+                                          <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                                            Brazo L a la (mirando de frente)
+                                          </span>
+                                          <div className="mt-1 grid grid-cols-2 gap-1.5">
+                                            {(
+                                              [
+                                                { id: 'izquierda', label: 'Izquierda' },
+                                                { id: 'derecha', label: 'Derecha' },
+                                              ] as const
+                                            ).map((opt) => (
+                                              <button
+                                                key={opt.id}
+                                                type="button"
+                                                onClick={() => updateM({ ladoBrazoL: opt.id })}
+                                                className={`min-h-[34px] rounded-lg px-2 py-1 text-xs font-bold transition ${
+                                                  cfgSofa.ladoBrazoL === opt.id
+                                                    ? 'bg-sky-600 text-white shadow-xs'
+                                                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                                }`}
+                                              >
+                                                {opt.label}
+                                              </button>
+                                            ))}
+                                          </div>
+                                        </div>
+
+                                        <div>
+                                          <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                                            Tipo de respaldo lateral
+                                          </span>
+                                          <div className="mt-1 grid grid-cols-2 gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => updateM({ respaldoEnBrazoL: true })}
+                                              className={`min-h-[36px] rounded-lg px-2 py-1 text-[11px] font-bold leading-tight transition ${
+                                                cfgSofa.respaldoEnBrazoL
+                                                  ? 'bg-slate-900 text-white shadow-xs'
+                                                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                              }`}
+                                            >
+                                              Rinconera (ambos lados)
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => updateM({ respaldoEnBrazoL: false })}
+                                              className={`min-h-[36px] rounded-lg px-2 py-1 text-[11px] font-bold leading-tight transition ${
+                                                !cfgSofa.respaldoEnBrazoL
+                                                  ? 'bg-sky-600 text-white shadow-xs'
+                                                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                              }`}
+                                            >
+                                              Chaise longue (abierto)
+                                            </button>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
+                                <div className="grid grid-cols-2 gap-2">
+                                  <DecimalField
+                                    label="X local"
+                                    value={m.xCm}
+                                    onChange={(v) => updateM({ xCm: v })}
+                                  />
+                                  <DecimalField
+                                    label="Y local"
+                                    value={m.yCm}
+                                    onChange={(v) => updateM({ yCm: v })}
+                                  />
+                                  <DecimalField
+                                    label="Elevación suelo"
+                                    value={m.elevacionSueloCm}
+                                    min={0}
+                                    onChange={(v) => updateM({ elevacionSueloCm: Math.max(0, v) })}
+                                  />
+                                  <DecimalField
+                                    label="Rotación"
+                                    value={m.rotacionGrados}
+                                    min={0}
+                                    max={359}
+                                    suffix="°"
+                                    onChange={(v) =>
+                                      updateM({
+                                        rotacionGrados: ((Math.round(v) % 360) + 360) % 360,
+                                      })
+                                    }
+                                  />
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateM({ rotacionGrados: (m.rotacionGrados + 90) % 360 })
+                                    }
+                                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-bold text-sky-800 hover:bg-sky-100"
+                                  >
+                                    <RotateCw className="h-3.5 w-3.5" />
+                                    Rotar 90°
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => duplicarMueble(m)}
+                                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                                  >
+                                    <Copy className="h-3.5 w-3.5" />
+                                    Duplicar
+                                  </button>
+                                  <label className="ml-auto flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-700">
+                                    <span>Color</span>
+                                    <input
+                                      type="color"
+                                      value={normalizarHexColor(m.colorHex, '#C8A98A')}
+                                      onChange={(e) =>
+                                        updateM({ colorHex: normalizarHexColor(e.target.value) })
+                                      }
+                                      className="h-5 w-7 cursor-pointer rounded border-0 bg-transparent"
+                                    />
+                                  </label>
+                                </div>
+                              </div>
                             )}
                           </div>
                         );

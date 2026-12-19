@@ -1,4 +1,5 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
+import { Armchair, Paintbrush } from 'lucide-react';
 import {
   DeslizamientoCorredera,
   ETIQUETAS_INSTALACION,
@@ -8,10 +9,14 @@ import {
   IdPared,
   InstalacionElectrica,
   LadoBisagra,
+  MuestraPintura,
   Planta,
   SentidoApertura,
   TipoAperturaVentana,
   TipoElementoSeleccionado,
+  normalizarHexColor,
+  obtenerColorTechoHabitacion,
+  obtenerColorZonaTecho,
   obtenerParedSegura,
   resolverAperturaPuerta,
   resolverAperturaVentana,
@@ -31,6 +36,7 @@ import {
   svgCmAPantallaContenedor,
 } from '../utils/geometria';
 import { etiquetaSegmentoCompleta, etiquetaSegmentoConPosicion } from '../utils/orientacion';
+import { proyectarMueblesEnParedAlzado } from '../utils/muebles';
 
 interface AlzadoParedViewProps {
   planta: Planta;
@@ -40,6 +46,9 @@ interface AlzadoParedViewProps {
   onSeleccionarHabitacion: (id: string) => void;
   onActualizarHabitacion: (hab: Habitacion) => void;
   orientacionNorteGrados: number;
+  paletaPinturas: MuestraPintura[];
+  onPintarTodasParedesPlanta: (colorHex: string) => void;
+  mostrarMuebles: boolean;
   elementoSeleccionado: ElementoSeleccionado | null;
   onSeleccionarElemento: (sel: ElementoSeleccionado | null) => void;
   onInicioInteraccion?: () => void;
@@ -489,6 +498,9 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
   onSeleccionarHabitacion,
   onActualizarHabitacion,
   orientacionNorteGrados,
+  paletaPinturas,
+  onPintarTodasParedesPlanta,
+  mostrarMuebles,
   elementoSeleccionado,
   onSeleccionarElemento,
   onInicioInteraccion,
@@ -500,6 +512,7 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
   const resizeRef = useRef<ResizeAlzadoState | null>(null);
   const [activoId, setActivoId] = useState<string | null>(null);
   const [tooltip, setTooltip] = useState<TooltipAlzado | null>(null);
+  const [mostrarSiluetasMuebles, setMostrarSiluetasMuebles] = useState(true);
 
   const actualizarTooltipAlzado = useCallback(
     (
@@ -1079,6 +1092,132 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
         <span className="hidden md:inline text-slate-400">
           · Toca un elemento para mostrar tiradores de esquina
         </span>
+        {mostrarMuebles && (
+          <button
+            type="button"
+            onClick={() => setMostrarSiluetasMuebles((v) => !v)}
+            className={`ml-auto inline-flex min-h-[28px] items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-bold transition ${
+              mostrarSiluetasMuebles
+                ? 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+                : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-100'
+            }`}
+            title="Mostrar u ocultar siluetas de muebles a ≤ 20 cm de esta pared"
+          >
+            <Armchair className="h-3.5 w-3.5" />
+            <span>Siluetas muebles</span>
+          </button>
+        )}
+      </div>
+
+      {/* Barra de pintura rápida para la pared activa y el techo */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-slate-500">
+            <Paintbrush className="h-3.5 w-3.5 text-sky-600" />
+            Pintar pared:
+          </span>
+          {paletaPinturas.map((m) => {
+            const hex = normalizarHexColor(m.colorHex);
+            const activo = normalizarHexColor(pared.colorHex) === hex;
+            return (
+              <button
+                key={`alz-sw-${m.id}`}
+                type="button"
+                onClick={() =>
+                  onActualizarHabitacion({
+                    ...habitacion,
+                    paredes: {
+                      ...habitacion.paredes,
+                      [segActivo.id]: { ...pared, colorHex: hex },
+                    },
+                  })
+                }
+                title={`${m.nombre}${m.codigo ? ` (${m.codigo})` : ''} · ${hex}`}
+                className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold transition ${
+                  activo
+                    ? 'border-sky-500 bg-sky-50 text-sky-900 ring-2 ring-sky-400/50'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <span
+                  className="h-4 w-4 rounded-full border border-slate-300"
+                  style={{ backgroundColor: hex }}
+                />
+                <span className="hidden sm:inline">{m.nombre}</span>
+              </button>
+            );
+          })}
+          <label
+            title="Selector de color libre"
+            className="inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+          >
+            <input
+              type="color"
+              value={normalizarHexColor(pared.colorHex, '#F5F5F0')}
+              onChange={(e) => {
+                const hex = normalizarHexColor(e.target.value);
+                onActualizarHabitacion({
+                  ...habitacion,
+                  paredes: {
+                    ...habitacion.paredes,
+                    [segActivo.id]: { ...pared, colorHex: hex },
+                  },
+                });
+              }}
+              className="h-5 w-6 cursor-pointer rounded border-0 bg-transparent"
+            />
+            <span>Libre</span>
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              const hex = normalizarHexColor(pared.colorHex, '#F5F5F0');
+              const nuevasParedes = { ...habitacion.paredes };
+              for (const s of geomHab.segmentosPared) {
+                nuevasParedes[s.id] = { ...obtenerParedSegura(habitacion, s.id), colorHex: hex };
+              }
+              onActualizarHabitacion({ ...habitacion, paredes: nuevasParedes });
+            }}
+            className="min-h-[34px] rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-800 hover:bg-sky-100"
+          >
+            Aplicar a todas las paredes de esta habitación
+          </button>
+          {!habitacion.esExterior && (
+            <button
+              type="button"
+              onClick={() => {
+                const hex = normalizarHexColor(pared.colorHex, '#F8F8F6');
+                onActualizarHabitacion({
+                  ...habitacion,
+                  techoColorHex: hex,
+                  colorTechoHex: hex,
+                });
+              }}
+              className="min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+            >
+              Pintar techo de esta habitación
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              const hex = normalizarHexColor(pared.colorHex, '#F5F5F0');
+              if (
+                window.confirm(
+                  `¿Aplicar el color ${hex} a todas las paredes de ${planta.nombre}? (Podrás revertirlo con Deshacer)`,
+                )
+              ) {
+                onPintarTodasParedesPlanta(hex);
+              }
+            }}
+            className="min-h-[34px] rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+          >
+            Aplicar a todas las paredes de esta planta
+          </button>
+        </div>
       </div>
 
       {/* Lienzo SVG frontal a escala */}
@@ -1180,8 +1319,28 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
             {perfil.map((tramo, idx) => {
               const yTecho = maxH - tramo.alturaCm;
               const cx = (tramo.inicioCm + tramo.finCm) / 2;
+              const zonaMatch = habitacion.zonasTecho.find(
+                (z) => z.alturaCm === tramo.alturaCm,
+              );
+              const colorTechoTramo = habitacion.esExterior
+                ? '#e2e8f0'
+                : zonaMatch && tramo.alturaCm !== habitacion.alturaTechoCm
+                  ? obtenerColorZonaTecho(zonaMatch, obtenerColorTechoHabitacion(habitacion))
+                  : obtenerColorTechoHabitacion(habitacion);
               return (
                 <g key={`tramo-${idx}`} pointerEvents="none">
+                  {/* Franja visual de color de techo sobre el perfil */}
+                  {!habitacion.esExterior && (
+                    <rect
+                      x={tramo.inicioCm}
+                      y={yTecho - 11}
+                      width={Math.max(0, tramo.finCm - tramo.inicioCm)}
+                      height={11}
+                      fill={colorTechoTramo}
+                      stroke="#94a3b8"
+                      strokeWidth={1}
+                    />
+                  )}
                   <line
                     x1={tramo.inicioCm}
                     y1={yTecho}
@@ -1242,6 +1401,40 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
                 </text>
               </g>
             ))}
+
+            {/* Siluetas semitransparentes de muebles a ≤ 20 cm de la pared activa (sin interferir con edición) */}
+            {mostrarMuebles &&
+              mostrarSiluetasMuebles &&
+              proyectarMueblesEnParedAlzado(habitacion, segActivo, 20).map((sil) => {
+                const syTop = maxH - (sil.alturaSueloCm + sil.altoCm);
+                return (
+                  <g key={`sil-mueble-${sil.muebleId}`} pointerEvents="none">
+                    <rect
+                      x={sil.inicioCm}
+                      y={syTop}
+                      width={sil.anchoCm}
+                      height={sil.altoCm}
+                      rx={3}
+                      fill={sil.colorHex || '#94a3b8'}
+                      fillOpacity={0.22}
+                      stroke="#475569"
+                      strokeWidth={1.6}
+                      strokeDasharray="6 4"
+                    />
+                    <text
+                      x={sil.inicioCm + sil.anchoCm / 2}
+                      y={syTop + Math.min(20, sil.altoCm / 2)}
+                      textAnchor="middle"
+                      dominantBaseline="middle"
+                      fontSize={10.5}
+                      fontWeight={700}
+                      fill="#334155"
+                    >
+                      {sil.nombre} ({sil.altoCm} cm{sil.distanciaParedCm > 0 ? ` · a ${sil.distanciaParedCm} cm` : ''})
+                    </text>
+                  </g>
+                );
+              })}
 
             {/* Elementos arquitectónicos anclados a esta pared (seleccionables y arrastrables) */}
             {elementos.map((el) => {

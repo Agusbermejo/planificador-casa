@@ -90,7 +90,97 @@ export interface ZonaTecho {
   largoCm: number;
   alturaCm: number;
   colorHex: string;
+  colorTechoHex?: string;
   medidaConfirmada: boolean;
+}
+
+export type UsoPintura = 'pared' | 'techo' | 'ambos';
+
+export interface MuestraPintura {
+  id: string;
+  nombre: string;
+  codigo?: string;
+  colorHex: string;
+  uso: UsoPintura;
+  rendimientoM2PorLitro: number;
+  manos: number;
+}
+
+export const ETIQUETAS_USO_PINTURA: Record<UsoPintura, string> = {
+  pared: 'Pared',
+  techo: 'Techo',
+  ambos: 'Pared y techo',
+};
+
+export const PALETA_PINTURAS_INICIAL: MuestraPintura[] = [
+  {
+    id: 'pintura-blanco-mate',
+    nombre: 'Blanco mate',
+    codigo: 'BM-01',
+    colorHex: '#F8F8F6',
+    uso: 'ambos',
+    rendimientoM2PorLitro: 10,
+    manos: 2,
+  },
+  {
+    id: 'pintura-blanco-roto',
+    nombre: 'Blanco roto',
+    codigo: 'BR-02',
+    colorHex: '#F2EFE9',
+    uso: 'pared',
+    rendimientoM2PorLitro: 10,
+    manos: 2,
+  },
+  {
+    id: 'pintura-greige',
+    nombre: 'Greige',
+    codigo: 'GR-03',
+    colorHex: '#CFC8BE',
+    uso: 'pared',
+    rendimientoM2PorLitro: 10,
+    manos: 2,
+  },
+  {
+    id: 'pintura-azul-suave',
+    nombre: 'Azul suave',
+    codigo: 'AZ-04',
+    colorHex: '#8FA8B8',
+    uso: 'pared',
+    rendimientoM2PorLitro: 10,
+    manos: 2,
+  },
+  {
+    id: 'pintura-arena',
+    nombre: 'Arena',
+    codigo: 'AR-05',
+    colorHex: '#D9CBB8',
+    uso: 'pared',
+    rendimientoM2PorLitro: 10,
+    manos: 2,
+  },
+];
+
+export function crearPaletaPinturasInicial(): MuestraPintura[] {
+  return PALETA_PINTURAS_INICIAL.map((m) => ({ ...m }));
+}
+
+export function normalizarHexColor(hex: string | undefined, fallback = '#F5F5F0'): string {
+  if (!hex || typeof hex !== 'string') return fallback.toUpperCase();
+  const limpio = hex.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(limpio)) return limpio.toUpperCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(limpio)) {
+    const [, r, g, b] = limpio;
+    return `#${r}${r}${g}${g}${b}${b}`.toUpperCase();
+  }
+  return fallback.toUpperCase();
+}
+
+export function obtenerColorTechoHabitacion(hab: Habitacion): string {
+  return normalizarHexColor(hab.colorTechoHex ?? hab.techoColorHex, '#FFFFFF');
+}
+
+export function obtenerColorZonaTecho(zona: ZonaTecho, fallback = '#FFFFFF'): string {
+  return normalizarHexColor(zona.colorTechoHex ?? zona.colorHex, fallback);
 }
 
 export interface Puerta {
@@ -209,7 +299,12 @@ export interface InstalacionElectrica {
   notas: string;
 }
 
-export type TipoElementoSeleccionado = 'puerta' | 'ventana' | 'instalacion' | 'elemento';
+export type TipoElementoSeleccionado =
+  | 'puerta'
+  | 'ventana'
+  | 'instalacion'
+  | 'elemento'
+  | 'mueble';
 
 export interface ElementoSeleccionado {
   habitacionId: string;
@@ -278,17 +373,94 @@ export interface ElementoArquitectonico {
   medidaConfirmada: boolean;
 }
 
+export type CategoriaMueble =
+  | 'cama'
+  | 'mesilla'
+  | 'comoda'
+  | 'armario'
+  | 'sofa'
+  | 'mesa'
+  | 'escritorio'
+  | 'silla'
+  | 'estanteria'
+  | 'mueble_tv'
+  | 'electrodomestico'
+  | 'libre';
+
+export const ETIQUETAS_CATEGORIA_MUEBLE: Record<CategoriaMueble, string> = {
+  cama: 'Cama',
+  mesilla: 'Mesilla',
+  comoda: 'Cómoda',
+  armario: 'Armario',
+  sofa: 'Sofá',
+  mesa: 'Mesa',
+  escritorio: 'Escritorio',
+  silla: 'Silla',
+  estanteria: 'Estantería',
+  mueble_tv: 'Mueble TV',
+  electrodomestico: 'Electrodoméstico',
+  libre: 'Bloque libre',
+};
+
+export type FormaSofa = 'recto' | 'L';
+export type LadoBrazoSofaL = 'izquierda' | 'derecha';
+
 export interface Mueble {
   id: string;
   nombre: string;
-  x: number;
-  y: number;
+  categoria: CategoriaMueble;
+  xCm: number;
+  yCm: number;
   anchoCm: number;
   fondoCm: number;
   altoCm: number;
-  rotacionGrados?: number;
-  alturaSueloCm?: number;
-  colorHex?: string;
+  rotacionGrados: number;
+  elevacionSueloCm: number;
+  colorHex: string;
+  /** Opciones específicas para muebles de categoría "sofa" */
+  formaSofa?: FormaSofa;
+  ladoBrazoL?: LadoBrazoSofaL;
+  fondoBrazoPrincipalCm?: number;
+  anchoBrazoSecundarioCm?: number;
+  respaldoEnBrazoL?: boolean;
+}
+
+export interface ConfigSofaLResuelta {
+  esL: boolean;
+  ladoBrazoL: LadoBrazoSofaL;
+  fondoBrazoPrincipalCm: number;
+  anchoBrazoSecundarioCm: number;
+  respaldoEnBrazoL: boolean;
+}
+
+/**
+ * Resuelve y valida de forma retrocompatible la configuración de un sofá en L,
+ * garantizando siempre al menos 20 cm de hueco interior en ambos ejes para que
+ * la L nunca colapse en un rectángulo.
+ */
+export function resolverConfigSofaL(m: Mueble): ConfigSofaLResuelta {
+  const esL = m.categoria === 'sofa' && m.formaSofa === 'L';
+  const ladoBrazoL: LadoBrazoSofaL = m.ladoBrazoL === 'derecha' ? 'derecha' : 'izquierda';
+  const respaldoEnBrazoL = m.respaldoEnBrazoL !== undefined ? Boolean(m.respaldoEnBrazoL) : true;
+
+  const maxFondoPpal = Math.max(20, m.fondoCm - 20);
+  const maxAnchoSec = Math.max(20, m.anchoCm - 20);
+  const fondoRaw =
+    typeof m.fondoBrazoPrincipalCm === 'number' && Number.isFinite(m.fondoBrazoPrincipalCm)
+      ? m.fondoBrazoPrincipalCm
+      : 95;
+  const anchoSecRaw =
+    typeof m.anchoBrazoSecundarioCm === 'number' && Number.isFinite(m.anchoBrazoSecundarioCm)
+      ? m.anchoBrazoSecundarioCm
+      : 95;
+
+  return {
+    esL,
+    ladoBrazoL,
+    fondoBrazoPrincipalCm: Math.max(20, Math.min(maxFondoPpal, fondoRaw)),
+    anchoBrazoSecundarioCm: Math.max(20, Math.min(maxAnchoSec, anchoSecRaw)),
+    respaldoEnBrazoL,
+  };
 }
 
 export interface Habitacion {
@@ -311,6 +483,7 @@ export interface Habitacion {
   paredes: ParedesHabitacion;
   sueloColorHex: string;
   techoColorHex: string;
+  colorTechoHex?: string;
   puertas: Puerta[];
   ventanas: Ventana[];
   instalaciones: InstalacionElectrica[];
@@ -330,6 +503,7 @@ export interface ProyectoCasa {
   version: number;
   nombreProyecto: string;
   orientacionNorteGrados?: number;
+  paletaPinturas?: MuestraPintura[];
   plantas: Planta[];
 }
 
@@ -397,6 +571,60 @@ function normalizarPared(raw: unknown): Pared {
   return pared;
 }
 
+function normalizarMueble(raw: unknown, idx: number): Mueble {
+  const m = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const catRaw = m.categoria;
+  const categoria: CategoriaMueble =
+    typeof catRaw === 'string' && catRaw in ETIQUETAS_CATEGORIA_MUEBLE
+      ? (catRaw as CategoriaMueble)
+      : 'libre';
+  const rotRaw = asNum(m.rotacionGrados, 0);
+  const rotacionGrados = ((Math.round(rotRaw) % 360) + 360) % 360;
+
+  const anchoCm = Math.max(10, asNum(m.anchoCm, 100));
+  const fondoCm = Math.max(10, asNum(m.fondoCm, 50));
+
+  const mueble: Mueble = {
+    id: typeof m.id === 'string' && m.id ? m.id : `mueble-${idx + 1}`,
+    nombre:
+      typeof m.nombre === 'string' && m.nombre.trim()
+        ? m.nombre.trim()
+        : ETIQUETAS_CATEGORIA_MUEBLE[categoria],
+    categoria,
+    xCm: asNum(m.xCm ?? m.x, 20),
+    yCm: asNum(m.yCm ?? m.y, 20),
+    anchoCm,
+    fondoCm,
+    altoCm: Math.max(5, asNum(m.altoCm, 80)),
+    rotacionGrados,
+    elevacionSueloCm: Math.max(0, asNum(m.elevacionSueloCm ?? m.alturaSueloCm, 0)),
+    colorHex: normalizarHexColor(typeof m.colorHex === 'string' ? m.colorHex : undefined, '#C8A98A'),
+  };
+
+  if (categoria === 'sofa' && m.formaSofa === 'L') {
+    const anchoOk = Math.max(60, mueble.anchoCm);
+    const fondoOk = Math.max(60, mueble.fondoCm);
+    mueble.anchoCm = anchoOk;
+    mueble.fondoCm = fondoOk;
+    mueble.formaSofa = 'L';
+    mueble.ladoBrazoL = m.ladoBrazoL === 'derecha' ? 'derecha' : 'izquierda';
+    mueble.fondoBrazoPrincipalCm = Math.max(
+      20,
+      Math.min(fondoOk - 20, asNum(m.fondoBrazoPrincipalCm, 95)),
+    );
+    mueble.anchoBrazoSecundarioCm = Math.max(
+      20,
+      Math.min(anchoOk - 20, asNum(m.anchoBrazoSecundarioCm, 95)),
+    );
+    mueble.respaldoEnBrazoL =
+      typeof m.respaldoEnBrazoL === 'boolean' ? m.respaldoEnBrazoL : true;
+  } else if (categoria === 'sofa' && m.formaSofa === 'recto') {
+    mueble.formaSofa = 'recto';
+  }
+
+  return mueble;
+}
+
 export function normalizarProyectoCasa(raw: unknown): ProyectoCasa {
   if (!raw || typeof raw !== 'object') {
     throw new Error('El archivo JSON no contiene un objeto de proyecto válido.');
@@ -447,6 +675,13 @@ export function normalizarProyectoCasa(raw: unknown): ProyectoCasa {
         paredes.recorte_v = normalizarPared(paredesRaw.recorte_v);
       }
 
+      const techoHex =
+        typeof h.colorTechoHex === 'string' && h.colorTechoHex
+          ? normalizarHexColor(h.colorTechoHex, '#FFFFFF')
+          : typeof h.techoColorHex === 'string' && h.techoColorHex
+            ? normalizarHexColor(h.techoColorHex, '#FFFFFF')
+            : '#FFFFFF';
+
       const hab: Habitacion = {
         id: typeof h.id === 'string' && h.id ? h.id : `hab-${idx}-${hIdx}`,
         nombre: typeof h.nombre === 'string' && h.nombre ? h.nombre : `Habitación ${hIdx + 1}`,
@@ -460,13 +695,20 @@ export function normalizarProyectoCasa(raw: unknown): ProyectoCasa {
         medidaConfirmada: Boolean(h.medidaConfirmada),
         alturaTechoCm: Math.max(50, asNum(h.alturaTechoCm, alturaDef)),
         alturaTechoConfirmada: Boolean(h.alturaTechoConfirmada),
-        zonasTecho: Array.isArray(h.zonasTecho) ? (h.zonasTecho as ZonaTecho[]) : [],
+        zonasTecho: Array.isArray(h.zonasTecho)
+          ? (h.zonasTecho as ZonaTecho[]).map((z) => {
+              const zHex = normalizarHexColor(z.colorTechoHex ?? z.colorHex, techoHex);
+              return { ...z, colorHex: zHex, ...(z.colorTechoHex ? { colorTechoHex: zHex } : {}) };
+            })
+          : [],
         notas: typeof h.notas === 'string' ? h.notas : '',
         paredes,
         sueloColorHex:
           typeof h.sueloColorHex === 'string' && h.sueloColorHex ? h.sueloColorHex : '#D8C8B8',
-        techoColorHex:
-          typeof h.techoColorHex === 'string' && h.techoColorHex ? h.techoColorHex : '#FFFFFF',
+        techoColorHex: techoHex,
+        ...(typeof h.colorTechoHex === 'string' && h.colorTechoHex
+          ? { colorTechoHex: techoHex }
+          : {}),
         puertas: Array.isArray(h.puertas) ? (h.puertas as Puerta[]) : [],
         ventanas: Array.isArray(h.ventanas) ? (h.ventanas as Ventana[]) : [],
         instalaciones: Array.isArray(h.instalaciones)
@@ -475,7 +717,9 @@ export function normalizarProyectoCasa(raw: unknown): ProyectoCasa {
         elementosArquitectonicos: Array.isArray(h.elementosArquitectonicos)
           ? (h.elementosArquitectonicos as ElementoArquitectonico[])
           : [],
-        muebles: Array.isArray(h.muebles) ? (h.muebles as Mueble[]) : [],
+        muebles: Array.isArray(h.muebles)
+          ? h.muebles.map((mRaw, mIdx) => normalizarMueble(mRaw, mIdx))
+          : [],
       };
       if (typeof h.grupoHabitacion === 'string' && h.grupoHabitacion.trim() !== '') {
         hab.grupoHabitacion = h.grupoHabitacion.trim();
@@ -494,10 +738,39 @@ export function normalizarProyectoCasa(raw: unknown): ProyectoCasa {
 
   plantas.sort((a, b) => a.orden - b.orden);
 
+  const paletaPinturas: MuestraPintura[] =
+    Array.isArray(obj.paletaPinturas) && obj.paletaPinturas.length > 0
+      ? obj.paletaPinturas.map((mRaw, mIdx) => {
+          const m = (mRaw && typeof mRaw === 'object' ? mRaw : {}) as Record<string, unknown>;
+          const usoRaw = m.uso;
+          const uso: UsoPintura =
+            usoRaw === 'pared' || usoRaw === 'techo' || usoRaw === 'ambos' ? usoRaw : 'pared';
+          const muestra: MuestraPintura = {
+            id: typeof m.id === 'string' && m.id ? m.id : `pintura-${mIdx + 1}`,
+            nombre:
+              typeof m.nombre === 'string' && m.nombre.trim()
+                ? m.nombre.trim()
+                : `Pintura ${mIdx + 1}`,
+            colorHex: normalizarHexColor(
+              typeof m.colorHex === 'string' ? m.colorHex : undefined,
+              '#F8F8F6',
+            ),
+            uso,
+            rendimientoM2PorLitro: Math.max(1, asNum(m.rendimientoM2PorLitro, 10)),
+            manos: Math.max(1, Math.round(asNum(m.manos, 2))),
+          };
+          if (typeof m.codigo === 'string' && m.codigo.trim() !== '') {
+            muestra.codigo = m.codigo.trim();
+          }
+          return muestra;
+        })
+      : crearPaletaPinturasInicial();
+
   const proyecto: ProyectoCasa = {
     version: asNum(obj.version, 1),
     nombreProyecto:
       typeof obj.nombreProyecto === 'string' && obj.nombreProyecto ? obj.nombreProyecto : 'Mi Casa',
+    paletaPinturas,
     plantas,
   };
 

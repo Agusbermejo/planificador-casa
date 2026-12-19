@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
+  Armchair,
   Building2,
   DoorOpen,
   Eye,
@@ -12,7 +13,7 @@ import {
   Undo2,
   Zap,
 } from 'lucide-react';
-import { Habitacion, Planta, ProyectoCasa } from '../types/casa';
+import { ElementoSeleccionado, Habitacion, Planta, ProyectoCasa } from '../types/casa';
 import { getGeometriaHabitacion } from '../utils/geometria';
 import {
   Alcance3D,
@@ -33,6 +34,10 @@ interface Vista3DViewProps {
   plantaActiva: Planta;
   habitacionSeleccionada: Habitacion | null;
   orientacionNorteGrados: number;
+  mostrarMuebles: boolean;
+  onToggleMostrarMuebles: () => void;
+  elementoSeleccionado: ElementoSeleccionado | null;
+  onSeleccionarElemento: (sel: ElementoSeleccionado | null) => void;
   onSeleccionarHabitacion: (id: string) => void;
   onSeleccionarPlantaYHabitacion: (plantaId: string, habId: string) => void;
 }
@@ -44,6 +49,10 @@ export const Vista3DView: React.FC<Vista3DViewProps> = ({
   plantaActiva,
   habitacionSeleccionada,
   orientacionNorteGrados,
+  mostrarMuebles,
+  onToggleMostrarMuebles,
+  elementoSeleccionado,
+  onSeleccionarElemento,
   onSeleccionarHabitacion,
   onSeleccionarPlantaYHabitacion,
 }) => {
@@ -87,11 +96,13 @@ export const Vista3DView: React.FC<Vista3DViewProps> = ({
     plantaActivaId: plantaActiva.id,
     onSeleccionarHabitacion,
     onSeleccionarPlantaYHabitacion,
+    onSeleccionarElemento,
   });
   callbacksRef.current = {
     plantaActivaId: plantaActiva.id,
     onSeleccionarHabitacion,
     onSeleccionarPlantaYHabitacion,
+    onSeleccionarElemento,
   };
 
   const estadoSolar = useMemo(
@@ -314,10 +325,20 @@ export const Vista3DView: React.FC<Vista3DViewProps> = ({
 
       const habId = primero.object.userData.habitacionId as string;
       const plantaId = primero.object.userData.plantaId as string;
+      const muebleId = primero.object.userData.muebleId as string | undefined;
+
       if (plantaId && plantaId !== callbacksRef.current.plantaActivaId) {
         callbacksRef.current.onSeleccionarPlantaYHabitacion(plantaId, habId);
       } else {
         callbacksRef.current.onSeleccionarHabitacion(habId);
+      }
+
+      if (muebleId) {
+        callbacksRef.current.onSeleccionarElemento({
+          habitacionId: habId,
+          tipo: 'mueble',
+          id: muebleId,
+        });
       }
     };
 
@@ -381,9 +402,12 @@ export const Vista3DView: React.FC<Vista3DViewProps> = ({
       alcance,
       plantaActivaId: plantaActiva.id,
       habitacionSeleccionadaId: habitacionSeleccionada?.id ?? null,
+      muebleSeleccionadoId:
+        elementoSeleccionado?.tipo === 'mueble' ? elementoSeleccionado.id : null,
       modoTechos,
       puertasAbiertas,
       mostrarInstalaciones,
+      mostrarMuebles,
       separacionPlantasM,
     });
 
@@ -422,10 +446,12 @@ export const Vista3DView: React.FC<Vista3DViewProps> = ({
     proyecto,
     plantaActiva.id,
     habitacionSeleccionada?.id,
+    elementoSeleccionado,
     alcance,
     modoTechos,
     puertasAbiertas,
     mostrarInstalaciones,
+    mostrarMuebles,
     separacionPlantasM,
     modoCamara,
     encuadrarMaqueta,
@@ -553,6 +579,21 @@ export const Vista3DView: React.FC<Vista3DViewProps> = ({
 
         {/* Grupo derecho: Puertas, Instalaciones, Cámara interior / maqueta y Centrar */}
         <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onToggleMostrarMuebles}
+            aria-pressed={mostrarMuebles}
+            title={mostrarMuebles ? 'Ocultar muebles (ver casa vacía)' : 'Mostrar muebles'}
+            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold shadow-md backdrop-blur transition ${
+              mostrarMuebles
+                ? 'border-sky-400 bg-sky-600 text-white hover:bg-sky-700'
+                : 'border-slate-200/90 bg-white/95 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <Armchair className="h-4 w-4" />
+            <span className="hidden sm:inline">Muebles</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setPuertasAbiertas((v) => !v)}

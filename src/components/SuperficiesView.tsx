@@ -1,18 +1,93 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Layers, SquareStack } from 'lucide-react';
-import { ProyectoCasa } from '../types/casa';
-import { calcularSuperficiesProyecto, formatearM2 } from '../utils/superficies';
+import { ChevronDown, ChevronRight, Layers, Palette, Plus, SquareStack } from 'lucide-react';
+import { MuestraPintura, ProyectoCasa } from '../types/casa';
+import {
+  OverridePinturaColor,
+  calcularResumenPinturaProyecto,
+  calcularSuperficiesProyecto,
+  formatearLitros,
+  formatearM2,
+} from '../utils/superficies';
+import { generarId } from '../utils/storage';
 
 interface SuperficiesViewProps {
   proyecto: ProyectoCasa;
   onIrAHabitacion?: (plantaId: string, habitacionId: string) => void;
+  onActualizarPaletaPinturas?: (paleta: MuestraPintura[]) => void;
 }
 
-export const SuperficiesView: React.FC<SuperficiesViewProps> = ({ proyecto, onIrAHabitacion }) => {
+export const SuperficiesView: React.FC<SuperficiesViewProps> = ({
+  proyecto,
+  onIrAHabitacion,
+  onActualizarPaletaPinturas,
+}) => {
   const [descontarArmarios, setDescontarArmarios] = useState(false);
+  const [incluirExterioresPintura, setIncluirExterioresPintura] = useState(false);
+  const [margenDesperdicioPct, setMargenDesperdicioPct] = useState<number>(10);
+  const [margenTexto, setMargenTexto] = useState<string>('10');
+  const [overridesPintura, setOverridesPintura] = useState<Record<string, OverridePinturaColor>>(
+    {},
+  );
   const [gruposExpandidos, setGruposExpandidos] = useState<Record<string, boolean>>({});
 
   const resumen = useMemo(() => calcularSuperficiesProyecto(proyecto), [proyecto]);
+  const resumenPintura = useMemo(
+    () =>
+      calcularResumenPinturaProyecto(proyecto, {
+        descontarArmarios,
+        margenDesperdicioPct,
+        incluirExteriores: incluirExterioresPintura,
+        overridesPorHex: overridesPintura,
+      }),
+    [proyecto, descontarArmarios, margenDesperdicioPct, incluirExterioresPintura, overridesPintura],
+  );
+
+  const actualizarParamPintura = (
+    colorHex: string,
+    muestraId: string | null,
+    parcial: OverridePinturaColor,
+  ) => {
+    if (muestraId && onActualizarPaletaPinturas && proyecto.paletaPinturas) {
+      onActualizarPaletaPinturas(
+        proyecto.paletaPinturas.map((m) =>
+          m.id === muestraId
+            ? {
+                ...m,
+                ...(parcial.rendimientoM2PorLitro !== undefined
+                  ? { rendimientoM2PorLitro: Math.max(0.5, parcial.rendimientoM2PorLitro) }
+                  : {}),
+                ...(parcial.manos !== undefined
+                  ? { manos: Math.max(1, Math.round(parcial.manos)) }
+                  : {}),
+              }
+            : m,
+        ),
+      );
+      return;
+    }
+    setOverridesPintura((prev) => ({
+      ...prev,
+      [colorHex]: { ...prev[colorHex], ...parcial },
+    }));
+  };
+
+  const guardarColorPersonalizadoEnPaleta = (
+    colorHex: string,
+    rendimientoM2PorLitro: number,
+    manos: number,
+  ) => {
+    if (!onActualizarPaletaPinturas) return;
+    const actuales = proyecto.paletaPinturas ?? [];
+    const nueva: MuestraPintura = {
+      id: generarId('pintura'),
+      nombre: `Color ${colorHex}`,
+      colorHex,
+      uso: 'ambos',
+      rendimientoM2PorLitro,
+      manos,
+    };
+    onActualizarPaletaPinturas([...actuales, nueva]);
+  };
 
   const toggleGrupo = (clave: string) => {
     setGruposExpandidos((prev) => ({ ...prev, [clave]: !prev[clave] }));
@@ -110,6 +185,244 @@ export const SuperficiesView: React.FC<SuperficiesViewProps> = ({ proyecto, onIr
             </div>
           </div>
         </div>
+
+        {/* Resumen de pintura y calculadora automática de litros */}
+        <section className="overflow-hidden rounded-2xl border border-indigo-200 bg-white shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-indigo-100 bg-indigo-50/70 px-4 py-3">
+            <div className="flex items-center gap-2">
+              <Palette className="h-4 w-4 text-indigo-600" />
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  Resumen de pintura y cálculo de litros
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Fórmula: (m² × manos / rendimiento) × (1 + margen) · Respeta el filtro de armarios
+                  y excluye pasos abiertos
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex min-h-[36px] cursor-pointer items-center gap-2 rounded-xl border border-indigo-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 select-none">
+                <input
+                  type="checkbox"
+                  checked={incluirExterioresPintura}
+                  onChange={(e) => setIncluirExterioresPintura(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                />
+                <span>Incluir exteriores</span>
+              </label>
+
+              <div className="flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-2.5 py-1">
+                <span className="text-[11px] font-bold text-slate-600">Margen:</span>
+                {[5, 10, 15].map((pct) => (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() => {
+                      setMargenDesperdicioPct(pct);
+                      setMargenTexto(String(pct));
+                    }}
+                    className={`min-h-[28px] rounded-lg px-2 py-0.5 text-xs font-bold transition ${
+                      margenDesperdicioPct === pct
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {pct}%
+                  </button>
+                ))}
+                <div className="relative w-14">
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={margenTexto}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setMargenTexto(raw);
+                      const n = Number(raw.replace(',', '.').trim());
+                      if (raw.trim() !== '' && Number.isFinite(n) && n >= 0 && n <= 100) {
+                        setMargenDesperdicioPct(n);
+                      }
+                    }}
+                    onBlur={() => setMargenTexto(String(margenDesperdicioPct))}
+                    aria-label="Margen de desperdicio en porcentaje"
+                    className="min-h-[30px] w-full rounded-lg border border-slate-300 px-1.5 pr-4 text-right font-mono text-xs font-bold text-slate-900 focus:border-indigo-500 focus:outline-none"
+                  />
+                  <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[10px] text-slate-400">
+                    %
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {resumenPintura.colores.length === 0 ? (
+            <p className="p-4 text-sm text-slate-500">
+              No hay superficies pintables calculadas todavía.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-slate-200 bg-slate-50/70 text-[11px] uppercase text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Color / Muestra</th>
+                    {proyecto.plantas.map((pl) => (
+                      <th key={`th-pl-${pl.id}`} className="px-2.5 py-3 text-right">
+                        {pl.nombre} (m²)
+                      </th>
+                    ))}
+                    <th className="px-2.5 py-3 text-right">Paredes</th>
+                    <th className="px-2.5 py-3 text-right">Techos</th>
+                    <th className="px-2.5 py-3 text-right">Total m²</th>
+                    <th className="px-2.5 py-3 text-center">Manos</th>
+                    <th className="px-2.5 py-3 text-center">Rend. (m²/L)</th>
+                    <th className="px-4 py-3 text-right">Litros est.</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {resumenPintura.colores.map((c) => (
+                    <tr key={c.colorHex} className="hover:bg-slate-50/80">
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-2.5">
+                          <span
+                            className="h-7 w-7 shrink-0 rounded-lg border border-slate-300 shadow-xs"
+                            style={{ backgroundColor: c.colorHex }}
+                          />
+                          <div className="min-w-0 leading-tight">
+                            <div className="flex flex-wrap items-center gap-1.5 font-bold text-slate-900">
+                              <span>{c.nombre}</span>
+                              {c.codigo && (
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
+                                  {c.codigo}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-500">
+                              <span className="font-mono">{c.colorHex}</span>
+                              {!c.muestraId && onActualizarPaletaPinturas && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    guardarColorPersonalizadoEnPaleta(
+                                      c.colorHex,
+                                      c.rendimientoM2PorLitro,
+                                      c.manos,
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 hover:bg-indigo-100"
+                                >
+                                  <Plus className="h-2.5 w-2.5" />
+                                  Guardar en paleta
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+
+                      {c.porPlanta.map((pl) => (
+                        <td
+                          key={`${c.colorHex}-${pl.plantaId}`}
+                          className="px-2.5 py-3 text-right font-mono text-xs text-slate-600"
+                          title={`Paredes: ${formatearM2(pl.paredesM2)} m² · Techos: ${formatearM2(pl.techosM2)} m² · ${formatearLitros(pl.litros)} L`}
+                        >
+                          {pl.totalM2 > 0 ? formatearM2(pl.totalM2) : '—'}
+                        </td>
+                      ))}
+
+                      <td className="px-2.5 py-3 text-right font-mono text-xs text-slate-700">
+                        {formatearM2(c.paredesM2)}
+                      </td>
+                      <td className="px-2.5 py-3 text-right font-mono text-xs text-slate-700">
+                        {formatearM2(c.techosM2)}
+                      </td>
+                      <td className="px-2.5 py-3 text-right font-mono font-bold text-slate-900">
+                        {formatearM2(c.totalM2)}
+                      </td>
+
+                      <td className="px-2.5 py-3 text-center">
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={c.manos}
+                          onChange={(e) => {
+                            const n = Number(e.target.value.replace(',', '.').trim());
+                            if (Number.isFinite(n) && n >= 1 && n <= 6) {
+                              actualizarParamPintura(c.colorHex, c.muestraId, {
+                                manos: Math.round(n),
+                              });
+                            }
+                          }}
+                          aria-label={`Manos para ${c.nombre}`}
+                          className="min-h-[34px] w-12 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-center font-mono text-xs font-bold text-slate-900 focus:border-indigo-500 focus:outline-none"
+                        />
+                      </td>
+
+                      <td className="px-2.5 py-3 text-center">
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={c.rendimientoM2PorLitro}
+                          onChange={(e) => {
+                            const n = Number(e.target.value.replace(',', '.').trim());
+                            if (Number.isFinite(n) && n >= 1 && n <= 30) {
+                              actualizarParamPintura(c.colorHex, c.muestraId, {
+                                rendimientoM2PorLitro: n,
+                              });
+                            }
+                          }}
+                          aria-label={`Rendimiento en m2 por litro para ${c.nombre}`}
+                          className="min-h-[34px] w-14 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-center font-mono text-xs font-bold text-slate-900 focus:border-indigo-500 focus:outline-none"
+                        />
+                      </td>
+
+                      <td className="px-4 py-3 text-right">
+                        <span className="inline-block rounded-lg bg-indigo-50 px-2.5 py-1 font-mono text-sm font-extrabold text-indigo-900">
+                          {formatearLitros(c.litros)} L
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot className="border-t-2 border-indigo-100 bg-indigo-50/40 font-bold text-slate-900">
+                  <tr>
+                    <td className="px-4 py-3">Total pintura vivienda</td>
+                    {proyecto.plantas.map((pl) => {
+                      const sumaPlanta = resumenPintura.colores.reduce((acc, c) => {
+                        const found = c.porPlanta.find((p) => p.plantaId === pl.id);
+                        return acc + (found?.totalM2 ?? 0);
+                      }, 0);
+                      return (
+                        <td
+                          key={`tf-pl-${pl.id}`}
+                          className="px-2.5 py-3 text-right font-mono text-xs text-slate-700"
+                        >
+                          {formatearM2(sumaPlanta)}
+                        </td>
+                      );
+                    })}
+                    <td className="px-2.5 py-3 text-right font-mono text-xs">
+                      {formatearM2(resumenPintura.totalParedesM2)}
+                    </td>
+                    <td className="px-2.5 py-3 text-right font-mono text-xs">
+                      {formatearM2(resumenPintura.totalTechosM2)}
+                    </td>
+                    <td className="px-2.5 py-3 text-right font-mono">
+                      {formatearM2(resumenPintura.totalM2)}
+                    </td>
+                    <td colSpan={2} className="px-2.5 py-3 text-center text-xs text-slate-500">
+                      +{margenDesperdicioPct}% margen
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono text-base font-extrabold text-indigo-950">
+                      {formatearLitros(resumenPintura.totalLitros)} L
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          )}
+        </section>
 
         {/* Resumen por Planta */}
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">

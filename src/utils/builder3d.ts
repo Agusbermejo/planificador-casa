@@ -3,17 +3,22 @@ import {
   ElementoArquitectonico,
   Habitacion,
   InstalacionElectrica,
+  Mueble,
   Planta,
   ProyectoCasa,
   Puerta,
   TipoElementoArquitectonico,
   TipoInstalacion,
   Ventana,
+  obtenerColorTechoHabitacion,
+  obtenerColorZonaTecho,
   obtenerParedSegura,
   resolverAperturaPuerta,
   resolverAperturaVentana,
+  resolverConfigSofaL,
   resolverTamanoInstalacion,
 } from '../types/casa';
+import { getPoligonoMuebleLocal } from './muebles';
 import {
   SegmentoPared,
   elementoEsVerticalEnPlanta,
@@ -28,9 +33,11 @@ export interface OpcionesEscena3D {
   alcance: Alcance3D;
   plantaActivaId: string;
   habitacionSeleccionadaId: string | null;
+  muebleSeleccionadoId?: string | null;
   modoTechos: ModoTechos3D;
   puertasAbiertas: boolean;
   mostrarInstalaciones: boolean;
+  mostrarMuebles: boolean;
   separacionPlantasM: number;
 }
 
@@ -226,10 +233,11 @@ function construirMallaParedTramo(
     bevelEnabled: false,
   });
 
+  // Acabado mate arquitectónico realista para apreciar los matices con la luz solar
   const mat = new THREE.MeshStandardMaterial({
     color: colorSeguro(colorHex, '#F5F5F0'),
-    roughness: 0.88,
-    metalness: 0.02,
+    roughness: 0.94,
+    metalness: 0.0,
   });
 
   const mesh = new THREE.Mesh(geo, mat);
@@ -563,6 +571,445 @@ function construirInstalacionPared3D(inst: InstalacionElectrica): THREE.Group {
   return grp;
 }
 
+function construirMueble3D(
+  hab: Habitacion,
+  m: Mueble,
+  yBaseM: number,
+  plantaId: string,
+  seleccionado: boolean,
+): THREE.Group {
+  const grp = new THREE.Group();
+  grp.name = `mueble-${m.id}`;
+
+  const w = Math.max(0.1, m.anchoCm * CM_TO_M);
+  const d = Math.max(0.1, m.fondoCm * CM_TO_M);
+  const h = Math.max(0.05, m.altoCm * CM_TO_M);
+  const cx = (hab.x + m.xCm + m.anchoCm / 2) * CM_TO_M;
+  const cz = (hab.y + m.yCm + m.fondoCm / 2) * CM_TO_M;
+  const cyBase = yBaseM + m.elevacionSueloCm * CM_TO_M;
+
+  grp.position.set(cx, cyBase, cz);
+  // Sentido horario en planta 2D (+X derecha, +Z abajo) corresponde a -rotacionGrados sobre +Y
+  grp.rotation.y = -((m.rotacionGrados || 0) * Math.PI) / 180;
+
+  const baseColor = colorSeguro(m.colorHex, '#C8A98A');
+  const matPrincipal = new THREE.MeshStandardMaterial({
+    color: baseColor,
+    roughness: m.categoria === 'electrodomestico' ? 0.35 : 0.78,
+    metalness: m.categoria === 'electrodomestico' ? 0.25 : 0.03,
+    emissive: seleccionado ? new THREE.Color('#0284c7') : new THREE.Color('#000000'),
+    emissiveIntensity: seleccionado ? 0.14 : 0,
+  });
+  const matOscuro = new THREE.MeshStandardMaterial({
+    color: baseColor.clone().multiplyScalar(0.75),
+    roughness: 0.82,
+    metalness: 0.04,
+  });
+  const matBlanco = new THREE.MeshStandardMaterial({
+    color: '#f8fafc',
+    roughness: 0.9,
+    metalness: 0,
+  });
+  const matMetal = new THREE.MeshStandardMaterial({
+    color: '#64748b',
+    roughness: 0.35,
+    metalness: 0.7,
+  });
+
+  const userData = { habitacionId: hab.id, plantaId, muebleId: m.id };
+  const addBox = (
+    bw: number,
+    bh: number,
+    bd: number,
+    x: number,
+    y: number,
+    z: number,
+    mat: THREE.Material,
+  ) => {
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(Math.max(0.015, bw), Math.max(0.015, bh), Math.max(0.015, bd)),
+      mat,
+    );
+    mesh.position.set(x, y, z);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.userData = userData;
+    grp.add(mesh);
+    return mesh;
+  };
+
+  switch (m.categoria) {
+    case 'cama': {
+      const pataH = Math.min(0.14, h * 0.24);
+      const baseH = Math.min(0.16, h * 0.28);
+      const colchonH = Math.max(0.16, h - pataH - baseH);
+      const cabeceroH = Math.max(h + 0.45, 0.98);
+      const cabD = Math.min(0.08, d * 0.06);
+      // Somier / estructura
+      addBox(w, baseH, d - cabD, 0, pataH + baseH / 2, cabD / 2, matOscuro);
+      // 4 patas cortas
+      const pw = 0.06;
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          addBox(pw, pataH, pw, sx * (w / 2 - pw), pataH / 2, sz * (d / 2 - pw), matOscuro);
+        }
+      }
+      // Cabecero en -Z
+      addBox(w, cabeceroH, cabD, 0, cabeceroH / 2, -d / 2 + cabD / 2, matOscuro);
+      // Colchón blanco
+      addBox(
+        w - 0.04,
+        colchonH,
+        d - cabD - 0.04,
+        0,
+        pataH + baseH + colchonH / 2,
+        cabD / 2,
+        matBlanco,
+      );
+      // Manta / edredón a los pies en colorHex
+      const mantaD = (d - cabD) * 0.56;
+      addBox(
+        w - 0.02,
+        colchonH * 0.3,
+        mantaD,
+        0,
+        pataH + baseH + colchonH + colchonH * 0.1,
+        d / 2 - mantaD / 2 - 0.01,
+        matPrincipal,
+      );
+      // Almohada(s)
+      const almY = pataH + baseH + colchonH + 0.065;
+      const almZ = -d / 2 + cabD + Math.min(0.24, d * 0.15);
+      if (w >= 1.15) {
+        addBox(w * 0.4, 0.12, Math.min(0.36, d * 0.18), -w * 0.23, almY, almZ, matBlanco);
+        addBox(w * 0.4, 0.12, Math.min(0.36, d * 0.18), w * 0.23, almY, almZ, matBlanco);
+      } else {
+        addBox(w * 0.72, 0.12, Math.min(0.34, d * 0.18), 0, almY, almZ, matBlanco);
+      }
+      break;
+    }
+
+    case 'sofa': {
+      const cfgSofa = resolverConfigSofaL(m);
+      if (cfgSofa.esL) {
+        const fp = cfgSofa.fondoBrazoPrincipalCm * CM_TO_M;
+        const as = cfgSofa.anchoBrazoSecundarioCm * CM_TO_M;
+        const saliente = Math.max(0.18, d - fp);
+        const esIzq = cfgSofa.ladoBrazoL === 'izquierda';
+
+        const pataH = Math.min(0.09, h * 0.12);
+        const baseH = h * 0.32;
+        const cojinH = Math.min(0.12, h * 0.16);
+        const backD = Math.min(0.22, fp * 0.24, as * 0.24);
+        const armW = Math.min(0.17, fp * 0.2, as * 0.2);
+        const armH = Math.max(pataH + baseH + 0.12, h * 0.72);
+        const backH = Math.max(0.3, h - pataH);
+
+        // 1. Patas discretas en las 6 esquinas reales del polígono en L
+        const inset = 0.06;
+        const xLatExt = esIzq ? -w / 2 + inset : w / 2 - inset;
+        const xLatInt = esIzq ? -w / 2 + as - inset : w / 2 - as + inset;
+        const xPpalExt = esIzq ? w / 2 - inset : -w / 2 + inset;
+        const patasCoords: [number, number][] = [
+          [xLatExt, -d / 2 + inset],
+          [xPpalExt, -d / 2 + inset],
+          [xPpalExt, -d / 2 + fp - inset],
+          [xLatInt, -d / 2 + fp - inset],
+          [xLatInt, d / 2 - inset],
+          [xLatExt, d / 2 - inset],
+        ];
+        for (const [px, pz] of patasCoords) {
+          addBox(0.045, pataH, 0.045, px, pataH / 2, pz, matOscuro);
+        }
+
+        // 2. Dos módulos de base disjuntos (sin solapamiento)
+        const baseY = pataH + baseH / 2;
+        const zPpal = -d / 2 + fp / 2;
+        const xLatCentro = esIzq ? -w / 2 + as / 2 : w / 2 - as / 2;
+        const zSaliente = -d / 2 + fp + saliente / 2;
+        addBox(w, baseH, fp, 0, baseY, zPpal, matOscuro);
+        addBox(as, baseH, saliente, xLatCentro, baseY, zSaliente, matOscuro);
+
+        // 3. Respaldo trasero principal continuo
+        const backY = pataH + backH / 2;
+        addBox(w, backH, backD, 0, backY, -d / 2 + backD / 2, matOscuro);
+
+        // 4. Respaldo lateral y reposabrazos según Rinconera vs Chaise longue
+        const armY = pataH + (armH - pataH) / 2;
+        const xArmPpal = esIzq ? w / 2 - armW / 2 : -w / 2 + armW / 2;
+        // Reposabrazos en el extremo libre del brazo principal
+        addBox(
+          armW,
+          armH - pataH,
+          Math.max(0.12, fp - backD),
+          xArmPpal,
+          armY,
+          -d / 2 + backD + (fp - backD) / 2,
+          matOscuro,
+        );
+
+        if (cfgSofa.respaldoEnBrazoL) {
+          // Rinconera: respaldo continuo en el brazo lateral (empalmado sin solapar tras backD)
+          const xBackLat = esIzq ? -w / 2 + backD / 2 : w / 2 - backD / 2;
+          addBox(
+            backD,
+            backH,
+            Math.max(0.15, d - backD),
+            xBackLat,
+            backY,
+            -d / 2 + backD + (d - backD) / 2,
+            matOscuro,
+          );
+          // Reposabrazos en la punta frontal del brazo lateral
+          const xArmPunta = esIzq ? -w / 2 + backD + (as - backD) / 2 : w / 2 - backD - (as - backD) / 2;
+          addBox(
+            Math.max(0.12, as - backD),
+            armH - pataH,
+            armW,
+            xArmPunta,
+            armY,
+            d / 2 - armW / 2,
+            matOscuro,
+          );
+        } else {
+          // Chaise longue: brazo lateral abierto con reposabrazos corto junto al respaldo
+          const xArmChaise = esIzq ? -w / 2 + armW / 2 : w / 2 - armW / 2;
+          addBox(
+            armW,
+            armH - pataH,
+            Math.max(0.12, fp - backD),
+            xArmChaise,
+            armY,
+            -d / 2 + backD + (fp - backD) / 2,
+            matOscuro,
+          );
+        }
+
+        // 5. Cojines de asiento con separación sutil
+        const cojinY = pataH + baseH + cojinH / 2;
+        const gap = 0.02;
+        const seatDepthPpal = Math.max(0.15, fp - backD - gap);
+        const zSeatPpal = -d / 2 + backD + gap / 2 + seatDepthPpal / 2;
+
+        // Cojín de esquina / cabecera de chaise longue
+        const lateralOcupado = cfgSofa.respaldoEnBrazoL ? backD : armW;
+        const esquinaW = Math.max(0.15, as - lateralOcupado - gap);
+        const xEsquina = esIzq
+          ? -w / 2 + lateralOcupado + gap / 2 + esquinaW / 2
+          : w / 2 - lateralOcupado - gap / 2 - esquinaW / 2;
+        addBox(esquinaW, cojinH, seatDepthPpal, xEsquina, cojinY, zSeatPpal, matPrincipal);
+
+        // Cojines del tramo libre del brazo principal
+        const anchoLibrePpal = Math.max(0.15, w - as - armW - gap);
+        const numCojPpal = anchoLibrePpal >= 1.7 ? 3 : anchoLibrePpal >= 1.05 ? 2 : 1;
+        const cojPpalW = (anchoLibrePpal - gap * (numCojPpal - 1)) / numCojPpal;
+        const xStartPpal = esIzq ? -w / 2 + as + gap / 2 : -w / 2 + armW + gap / 2;
+        for (let i = 0; i < numCojPpal; i++) {
+          const cxC = xStartPpal + i * (cojPpalW + gap) + cojPpalW / 2;
+          addBox(cojPpalW, cojinH, seatDepthPpal, cxC, cojinY, zSeatPpal, matPrincipal);
+        }
+
+        // Cojines del tramo saliente del brazo lateral
+        const xCojLat = cfgSofa.respaldoEnBrazoL
+          ? esIzq
+            ? -w / 2 + backD + gap / 2 + (as - backD - gap) / 2
+            : w / 2 - backD - gap / 2 - (as - backD - gap) / 2
+          : xLatCentro;
+        const wCojLat = cfgSofa.respaldoEnBrazoL
+          ? Math.max(0.15, as - backD - gap)
+          : Math.max(0.15, as - 0.02);
+        const lenSalienteLibre = cfgSofa.respaldoEnBrazoL
+          ? Math.max(0.15, saliente - armW - gap)
+          : Math.max(0.15, saliente - gap);
+
+        if (cfgSofa.respaldoEnBrazoL) {
+          const numCojLat = lenSalienteLibre >= 1.1 ? 2 : 1;
+          const cojLatD = (lenSalienteLibre - gap * (numCojLat - 1)) / numCojLat;
+          const zStartLat = -d / 2 + fp + gap / 2;
+          for (let i = 0; i < numCojLat; i++) {
+            const czC = zStartLat + i * (cojLatD + gap) + cojLatD / 2;
+            addBox(wCojLat, cojinH, cojLatD, xCojLat, cojinY, czC, matPrincipal);
+          }
+        } else {
+          // Tumbona larga continua para chaise longue
+          addBox(
+            wCojLat,
+            cojinH,
+            lenSalienteLibre,
+            xCojLat,
+            cojinY,
+            -d / 2 + fp + gap / 2 + lenSalienteLibre / 2,
+            matPrincipal,
+          );
+        }
+        break;
+      }
+
+      const seatH = h * 0.44;
+      const armW = Math.min(0.18, w * 0.12);
+      const backD = Math.min(0.22, d * 0.26);
+      // Base asiento
+      addBox(w - armW * 2, seatH, d - backD, 0, seatH / 2, backD / 2, matPrincipal);
+      // Respaldo en -Z
+      addBox(w, h, backD, 0, h / 2, -d / 2 + backD / 2, matOscuro);
+      // Brazos laterales
+      const armH = h * 0.72;
+      addBox(armW, armH, d, -w / 2 + armW / 2, armH / 2, 0, matOscuro);
+      addBox(armW, armH, d, w / 2 - armW / 2, armH / 2, 0, matOscuro);
+      // Cojines de asiento
+      const numCoj = w >= 1.8 ? 3 : w >= 1.2 ? 2 : 1;
+      const cojW = (w - armW * 2 - 0.03 * (numCoj + 1)) / numCoj;
+      for (let i = 0; i < numCoj; i++) {
+        const cxC = -((w - armW * 2) / 2) + 0.03 * (i + 1) + cojW * (i + 0.5);
+        addBox(cojW, 0.1, d - backD - 0.04, cxC, seatH + 0.045, backD / 2 + 0.01, matPrincipal);
+      }
+      break;
+    }
+
+    case 'comoda':
+    case 'mesilla': {
+      const zocalo = 0.05;
+      addBox(w, h - 0.03, d - 0.02, 0, (h - 0.03) / 2, -0.01, matPrincipal);
+      // Tapa superior
+      addBox(w + 0.01, 0.03, d, 0, h - 0.015, 0, matOscuro);
+      // Frentes de cajones en +Z
+      const numCaj = m.categoria === 'mesilla' ? 2 : h >= 0.9 ? 4 : 3;
+      const usableH = Math.max(0.2, h - zocalo - 0.04);
+      const cajH = usableH / numCaj - 0.012;
+      for (let i = 0; i < numCaj; i++) {
+        const cyC = zocalo + (usableH / numCaj) * (i + 0.5);
+        addBox(w - 0.04, cajH, 0.02, 0, cyC, d / 2 - 0.01, matPrincipal);
+        addBox(Math.min(0.14, w * 0.25), 0.016, 0.022, 0, cyC, d / 2 + 0.008, matMetal);
+      }
+      break;
+    }
+
+    case 'armario': {
+      addBox(w, h, d - 0.022, 0, h / 2, -0.011, matPrincipal);
+      const numPuertas = Math.max(2, Math.min(4, Math.round(w / 0.55)));
+      const pW = (w - 0.01 * (numPuertas + 1)) / numPuertas;
+      for (let i = 0; i < numPuertas; i++) {
+        const px = -w / 2 + 0.01 * (i + 1) + pW * (i + 0.5);
+        addBox(pW, h - 0.06, 0.02, px, h / 2, d / 2 - 0.01, matPrincipal);
+        const tirX = i % 2 === 0 ? px + pW / 2 - 0.05 : px - pW / 2 + 0.05;
+        addBox(0.016, 0.22, 0.025, tirX, Math.min(h * 0.5, 1.1), d / 2 + 0.008, matMetal);
+      }
+      break;
+    }
+
+    case 'mesa':
+    case 'escritorio': {
+      const tabH = Math.min(0.045, h * 0.12);
+      const pataW = 0.05;
+      const pataH = Math.max(0.1, h - tabH);
+      // Tablero superior
+      addBox(w, tabH, d, 0, h - tabH / 2, 0, matPrincipal);
+      // 4 patas
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          addBox(
+            pataW,
+            pataH,
+            pataW,
+            sx * (w / 2 - pataW),
+            pataH / 2,
+            sz * (d / 2 - pataW),
+            matOscuro,
+          );
+        }
+      }
+      // Cajonera lateral en escritorio si es suficientemente ancho
+      if (m.categoria === 'escritorio' && w >= 1.1) {
+        const cajW = Math.min(0.4, w * 0.3);
+        addBox(cajW, pataH * 0.85, d - 0.06, w / 2 - cajW / 2 - 0.03, pataH * 0.5, 0, matOscuro);
+      }
+      break;
+    }
+
+    case 'silla': {
+      const seatY = h * 0.52;
+      const pataW = 0.035;
+      addBox(w, 0.04, d, 0, seatY, 0, matPrincipal);
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          addBox(pataW, seatY, pataW, sx * (w / 2 - pataW), seatY / 2, sz * (d / 2 - pataW), matOscuro);
+        }
+      }
+      addBox(w, h - seatY, 0.04, 0, seatY + (h - seatY) / 2, -d / 2 + 0.02, matOscuro);
+      break;
+    }
+
+    case 'estanteria': {
+      const esp = 0.028;
+      // Laterales + trasera
+      addBox(esp, h, d, -w / 2 + esp / 2, h / 2, 0, matOscuro);
+      addBox(esp, h, d, w / 2 - esp / 2, h / 2, 0, matOscuro);
+      addBox(w, h, 0.015, 0, h / 2, -d / 2 + 0.008, matOscuro);
+      // Baldas horizontales cada ~35 cm
+      const numBaldas = Math.max(2, Math.round(h / 0.35) + 1);
+      for (let i = 0; i < numBaldas; i++) {
+        const by = (h - esp) * (i / Math.max(1, numBaldas - 1)) + esp / 2;
+        addBox(w - esp * 2, esp, d - 0.02, 0, by, 0.005, matPrincipal);
+      }
+      break;
+    }
+
+    case 'mueble_tv': {
+      const pataH = Math.min(0.12, h * 0.25);
+      const bodyH = Math.max(0.15, h - pataH);
+      addBox(w, bodyH, d, 0, pataH + bodyH / 2, 0, matPrincipal);
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          addBox(0.04, pataH, 0.04, sx * (w / 2 - 0.06), pataH / 2, sz * (d / 2 - 0.06), matMetal);
+        }
+      }
+      // Nicho oscuro central en +Z
+      addBox(w * 0.38, bodyH * 0.6, 0.02, 0, pataH + bodyH / 2, d / 2 - 0.005, matOscuro);
+      break;
+    }
+
+    case 'electrodomestico': {
+      addBox(w, h, d, 0, h / 2, 0, matPrincipal);
+      // Línea horizontal de puerta superior/inferior + tiradores
+      const divY = h * 0.38;
+      addBox(w + 0.006, 0.014, 0.012, 0, divY, d / 2, matMetal);
+      addBox(0.018, 0.24, 0.025, w / 2 - 0.06, divY + 0.22, d / 2 + 0.012, matMetal);
+      addBox(0.018, 0.16, 0.025, w / 2 - 0.06, divY - 0.16, d / 2 + 0.012, matMetal);
+      break;
+    }
+
+    default: {
+      addBox(w, h, d, 0, h / 2, 0, matPrincipal);
+      break;
+    }
+  }
+
+  // Contorno celeste visible cuando el mueble está seleccionado (respetando 6 vértices en sofá L)
+  if (seleccionado) {
+    const cfgSel = resolverConfigSofaL(m);
+    if (cfgSel.esL) {
+      const poly2D = getPoligonoMuebleLocal(m);
+      const lineMat = new THREE.LineBasicMaterial({ color: '#0284c7' });
+      const ptsBot = poly2D.map((p) => new THREE.Vector3(p.x * CM_TO_M, 0.015, p.y * CM_TO_M));
+      const ptsTop = poly2D.map((p) => new THREE.Vector3(p.x * CM_TO_M, h + 0.015, p.y * CM_TO_M));
+      grp.add(
+        new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(ptsBot), lineMat),
+        new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(ptsTop), lineMat),
+      );
+    } else {
+      const selBox = new THREE.BoxGeometry(w + 0.03, h + 0.03, d + 0.03);
+      const edges = new THREE.EdgesGeometry(selBox);
+      selBox.dispose();
+      const lineMat = new THREE.LineBasicMaterial({ color: '#0284c7' });
+      const wire = new THREE.LineSegments(edges, lineMat);
+      wire.position.set(0, h / 2, 0);
+      grp.add(wire);
+    }
+  }
+
+  return grp;
+}
+
 function construirTechoYZonas3D(
   hab: Habitacion,
   yBaseM: number,
@@ -572,10 +1019,11 @@ function construirTechoYZonas3D(
 
   const grp = new THREE.Group();
   const semi = modoTechos === 'semitransparentes';
+  const colorTechoHab = obtenerColorTechoHabitacion(hab);
   const matTecho = new THREE.MeshStandardMaterial({
-    color: colorSeguro(hab.techoColorHex, '#FFFFFF'),
-    roughness: 0.9,
-    metalness: 0.01,
+    color: colorSeguro(colorTechoHab, '#FFFFFF'),
+    roughness: 0.95,
+    metalness: 0.0,
     transparent: semi,
     opacity: semi ? 0.32 : 1,
     depthWrite: !semi,
@@ -603,9 +1051,9 @@ function construirTechoYZonas3D(
     const zH = Math.abs(diffCm) * CM_TO_M;
 
     const matZona = new THREE.MeshStandardMaterial({
-      color: colorSeguro(z.colorHex, hab.techoColorHex || '#F1F5F9'),
-      roughness: 0.85,
-      metalness: 0.02,
+      color: colorSeguro(obtenerColorZonaTecho(z, colorTechoHab), colorTechoHab),
+      roughness: 0.95,
+      metalness: 0.0,
       transparent: semi,
       opacity: semi ? 0.42 : 1,
       depthWrite: !semi,
@@ -795,6 +1243,20 @@ function construirHabitacion3D(
         interactables.push(child);
       }
     });
+  }
+
+  // 4B. Muebles paramétricos 3D a escala (si mostrarMuebles está activo)
+  if (opciones.mostrarMuebles) {
+    for (const m of hab.muebles) {
+      const selM = opciones.muebleSeleccionadoId === m.id;
+      const mGrp = construirMueble3D(hab, m, yBaseM, planta.id, selM);
+      habGroup.add(mGrp);
+      mGrp.traverse((child) => {
+        if (child instanceof THREE.Mesh && child.userData.muebleId) {
+          interactables.push(child);
+        }
+      });
+    }
   }
 
   // 5. Techos y dobles alturas (zonasTecho)

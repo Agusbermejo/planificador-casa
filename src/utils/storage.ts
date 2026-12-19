@@ -1,4 +1,10 @@
-import { Habitacion, Planta, ProyectoCasa, normalizarProyectoCasa } from '../types/casa';
+import {
+  Habitacion,
+  Planta,
+  ProyectoCasa,
+  crearPaletaPinturasInicial,
+  normalizarProyectoCasa,
+} from '../types/casa';
 
 const STORAGE_KEY = 'mi-casa-3d:proyecto:v1';
 
@@ -71,7 +77,8 @@ export function crearHabitacionNueva(planta: Planta, indice?: number): Habitacio
       oeste: { tipo: 'tabique', colorHex: '#F5F5F0', notas: '' },
     },
     sueloColorHex: '#D8C8B8',
-    techoColorHex: '#FFFFFF',
+    techoColorHex: '#F8F8F6',
+    colorTechoHex: '#F8F8F6',
     puertas: [],
     ventanas: [],
     instalaciones: [],
@@ -98,6 +105,7 @@ export function crearProyectoDesdeCero(): ProyectoCasa {
   return {
     version: 1,
     nombreProyecto: 'Mi Casa',
+    paletaPinturas: crearPaletaPinturasInicial(),
     plantas: [
       plantaBaja,
       {

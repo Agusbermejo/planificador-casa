@@ -1,4 +1,13 @@
-import { Habitacion, Planta, ProyectoCasa } from '../types/casa';
+import {
+  Habitacion,
+  MuestraPintura,
+  Planta,
+  ProyectoCasa,
+  normalizarHexColor,
+  obtenerColorTechoHabitacion,
+  obtenerColorZonaTecho,
+  obtenerParedSegura,
+} from '../types/casa';
 import { calcularAreaBrutaParedCm2, getGeometriaHabitacion } from './geometria';
 
 export interface SuperficieHabitacion {
@@ -239,4 +248,244 @@ export function formatearM2(valor: number): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
+}
+
+export function formatearLitros(valor: number): string {
+  return valor.toLocaleString('es-ES', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+export interface DesglosePinturaPlanta {
+  plantaId: string;
+  plantaNombre: string;
+  paredesM2: number;
+  techosM2: number;
+  totalM2: number;
+  litros: number;
+}
+
+export interface ResumenPinturaColor {
+  colorHex: string;
+  muestraId: string | null;
+  nombre: string;
+  codigo?: string;
+  rendimientoM2PorLitro: number;
+  manos: number;
+  paredesM2: number;
+  techosM2: number;
+  totalM2: number;
+  litros: number;
+  porPlanta: DesglosePinturaPlanta[];
+}
+
+export interface ResumenPinturaProyecto {
+  margenDesperdicioPct: number;
+  colores: ResumenPinturaColor[];
+  totalParedesM2: number;
+  totalTechosM2: number;
+  totalM2: number;
+  totalLitros: number;
+}
+
+export interface OverridePinturaColor {
+  rendimientoM2PorLitro?: number;
+  manos?: number;
+}
+
+export function calcularLitrosPintura(
+  m2: number,
+  manos: number,
+  rendimientoM2PorLitro: number,
+  margenDesperdicioPct: number,
+): number {
+  if (m2 <= 0) return 0;
+  const m = Math.max(1, manos);
+  const rend = Math.max(0.5, rendimientoM2PorLitro);
+  const factorMargen = 1 + Math.max(0, margenDesperdicioPct) / 100;
+  return ((m2 * m) / rend) * factorMargen;
+}
+
+function calcularFrentesZonaIndividualCm2(hab: Habitacion, z: Habitacion['zonasTecho'][number]): number {
+  const salto = Math.abs(hab.alturaTechoCm - z.alturaCm);
+  if (salto <= 0) return 0;
+  const tol = 1;
+  const x0 = Math.max(0, z.x);
+  const x1 = Math.min(hab.anchoCm, z.x + z.anchoCm);
+  const y0 = Math.max(0, z.y);
+  const y1 = Math.min(hab.largoCm, z.y + z.largoCm);
+  const w = Math.max(0, x1 - x0);
+  const l = Math.max(0, y1 - y0);
+  let total = 0;
+  if (y0 > tol) total += w * salto;
+  if (y1 < hab.largoCm - tol) total += w * salto;
+  if (x0 > tol) total += l * salto;
+  if (x1 < hab.anchoCm - tol) total += l * salto;
+  return total;
+}
+
+/**
+ * Agrupa los m² netos de paredes (excluyendo tramos abiertos y opcionalmente armarios empotrados)
+ * y techos por cada color/muestra asignada, desglosado por planta y total vivienda,
+ * calculando los litros estimados con `(m2 * manos / rendimientoM2PorLitro) * (1 + margenDesperdicio)`.
+ */
+export function calcularResumenPinturaProyecto(
+  proyecto: ProyectoCasa,
+  opciones: {
+    descontarArmarios: boolean;
+    margenDesperdicioPct: number;
+    incluirExteriores?: boolean;
+    overridesPorHex?: Record<string, OverridePinturaColor>;
+  },
+): ResumenPinturaProyecto {
+  const {
+    descontarArmarios,
+    margenDesperdicioPct,
+    incluirExteriores = false,
+    overridesPorHex = {},
+  } = opciones;
+
+  const paleta: MuestraPintura[] = proyecto.paletaPinturas ?? [];
+  const muestraPorHex = new Map<string, MuestraPintura>();
+  for (const m of paleta) {
+    const hex = normalizarHexColor(m.colorHex, '#F8F8F6');
+    if (!muestraPorHex.has(hex)) {
+      muestraPorHex.set(hex, m);
+    }
+  }
+
+  // Acumulador: colorHex -> plantaId -> { paredesM2, techosM2 }
+  const acc = new Map<string, Map<string, { paredesM2: number; techosM2: number }>>();
+
+  const sumar = (colorHex: string, plantaId: string, tipo: 'paredes' | 'techos', m2: number) => {
+    if (m2 <= 1e-6) return;
+    let porPlanta = acc.get(colorHex);
+    if (!porPlanta) {
+      porPlanta = new Map();
+      acc.set(colorHex, porPlanta);
+    }
+    const cur = porPlanta.get(plantaId) ?? { paredesM2: 0, techosM2: 0 };
+    if (tipo === 'paredes') cur.paredesM2 += m2;
+    else cur.techosM2 += m2;
+    porPlanta.set(plantaId, cur);
+  };
+
+  for (const planta of proyecto.plantas) {
+    for (const hab of planta.habitaciones) {
+      if (hab.esExterior && !incluirExteriores) continue;
+
+      const geom = getGeometriaHabitacion(hab);
+
+      // 1. Paredes netas por segmento individual y su colorHex
+      for (const seg of geom.segmentosPared) {
+        const brutaCm2 = calcularAreaBrutaParedCm2(hab, seg.id, planta.habitaciones);
+        if (brutaCm2 <= 0) continue;
+
+        const huecosCm2 =
+          hab.puertas
+            .filter((p) => p.pared === seg.id)
+            .reduce((s, p) => s + Math.max(0, p.anchoCm * p.altoCm), 0) +
+          hab.ventanas
+            .filter((v) => v.pared === seg.id)
+            .reduce((s, v) => s + Math.max(0, v.anchoCm * v.altoCm), 0);
+
+        const armariosCm2 = descontarArmarios
+          ? hab.elementosArquitectonicos
+              .filter(
+                (el) =>
+                  el.tipo === 'armario_empotrado' &&
+                  el.anclaje === 'pared' &&
+                  el.pared === seg.id,
+              )
+              .reduce((s, el) => s + Math.max(0, el.anchoCm * el.altoCm), 0)
+          : 0;
+
+        const netaM2 = Math.max(0, brutaCm2 - huecosCm2 - armariosCm2) / 10000;
+        const paredHex = normalizarHexColor(obtenerParedSegura(hab, seg.id).colorHex, '#F5F5F0');
+        sumar(paredHex, planta.id, 'paredes', netaM2);
+      }
+
+      // 2. Techos (solo habitaciones interiores) y desniveles de zonasTecho
+      if (!hab.esExterior) {
+        const techoHex = obtenerColorTechoHabitacion(hab);
+        const areaTotalTechoCm2 = geom.areaSueloCm2;
+        let sumaZonasCm2 = 0;
+
+        for (const z of hab.zonasTecho) {
+          const x0 = Math.max(0, z.x);
+          const x1 = Math.min(hab.anchoCm, z.x + z.anchoCm);
+          const y0 = Math.max(0, z.y);
+          const y1 = Math.min(hab.largoCm, z.y + z.largoCm);
+          const areaZCm2 = Math.max(0, x1 - x0) * Math.max(0, y1 - y0);
+          const frentesZCm2 = calcularFrentesZonaIndividualCm2(hab, z);
+          sumaZonasCm2 += areaZCm2;
+
+          const zonaHex = obtenerColorZonaTecho(z, techoHex);
+          sumar(zonaHex, planta.id, 'techos', (areaZCm2 + frentesZCm2) / 10000);
+        }
+
+        const restoTechoCm2 = Math.max(0, areaTotalTechoCm2 - sumaZonasCm2);
+        sumar(techoHex, planta.id, 'techos', restoTechoCm2 / 10000);
+      }
+    }
+  }
+
+  const colores: ResumenPinturaColor[] = Array.from(acc.entries())
+    .map(([colorHex, mapaPlantas]) => {
+      const muestra = muestraPorHex.get(colorHex);
+      const ov = overridesPorHex[colorHex];
+      const rendimientoM2PorLitro = Math.max(
+        0.5,
+        ov?.rendimientoM2PorLitro ?? muestra?.rendimientoM2PorLitro ?? 10,
+      );
+      const manos = Math.max(1, ov?.manos ?? muestra?.manos ?? 2);
+
+      const porPlanta: DesglosePinturaPlanta[] = proyecto.plantas.map((pl) => {
+        const datos = mapaPlantas.get(pl.id) ?? { paredesM2: 0, techosM2: 0 };
+        const totalM2 = datos.paredesM2 + datos.techosM2;
+        return {
+          plantaId: pl.id,
+          plantaNombre: pl.nombre,
+          paredesM2: datos.paredesM2,
+          techosM2: datos.techosM2,
+          totalM2,
+          litros: calcularLitrosPintura(totalM2, manos, rendimientoM2PorLitro, margenDesperdicioPct),
+        };
+      });
+
+      const paredesM2 = porPlanta.reduce((s, p) => s + p.paredesM2, 0);
+      const techosM2 = porPlanta.reduce((s, p) => s + p.techosM2, 0);
+      const totalM2 = paredesM2 + techosM2;
+      const litros = calcularLitrosPintura(
+        totalM2,
+        manos,
+        rendimientoM2PorLitro,
+        margenDesperdicioPct,
+      );
+
+      return {
+        colorHex,
+        muestraId: muestra?.id ?? null,
+        nombre: muestra?.nombre ?? 'Color personalizado',
+        codigo: muestra?.codigo,
+        rendimientoM2PorLitro,
+        manos,
+        paredesM2,
+        techosM2,
+        totalM2,
+        litros,
+        porPlanta,
+      };
+    })
+    .sort((a, b) => b.totalM2 - a.totalM2);
+
+  return {
+    margenDesperdicioPct,
+    colores,
+    totalParedesM2: colores.reduce((s, c) => s + c.paredesM2, 0),
+    totalTechosM2: colores.reduce((s, c) => s + c.techosM2, 0),
+    totalM2: colores.reduce((s, c) => s + c.totalM2, 0),
+    totalLitros: colores.reduce((s, c) => s + c.litros, 0),
+  };
 }
