@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CampoMedidaHabitacion,
   ElementoSeleccionado,
@@ -27,8 +27,11 @@ import { RoomEditorPanel } from './components/RoomEditorPanel';
 import { SuperficiesView } from './components/SuperficiesView';
 import { Vista3DPlaceholder } from './components/Vista3DPlaceholder';
 
+const MAX_HISTORIAL_UNDO = 20;
+
 export default function App() {
   const [proyecto, setProyecto] = useState<ProyectoCasa | null>(() => cargarProyectoLocal());
+  const [historialUndo, setHistorialUndo] = useState<ProyectoCasa[]>([]);
   const [plantaActivaId, setPlantaActivaId] = useState<string>('');
   const [habitacionSeleccionadaId, setHabitacionSeleccionadaId] = useState<string | null>(null);
   const [vistaActiva, setVistaActiva] = useState<VistaActiva>('planta2d');
@@ -43,6 +46,11 @@ export default function App() {
   const [focoCampo, setFocoCampo] = useState<SolicitudFocoCampo | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const proyectoRef = useRef<ProyectoCasa | null>(proyecto);
+  proyectoRef.current = proyecto;
+  const arrastreEnCursoRef = useRef(false);
+  const proyectoAntesInteraccionRef = useRef<ProyectoCasa | null>(null);
+  const ultimaRafagaUndoRef = useRef<{ clave: string; ts: number } | null>(null);
 
   // Persistir automáticamente en localStorage (se pausa durante el arrastre y guarda al soltar)
   useEffect(() => {
@@ -85,12 +93,74 @@ export default function App() {
     }
   }, [habitacionSeleccionada, habitacionSeleccionadaId, paredActiva]);
 
-  const mostrarToast = (msg: string) => {
+  const mostrarToast = useCallback((msg: string) => {
     setAvisoToast(msg);
     window.setTimeout(() => {
       setAvisoToast((actual) => (actual === msg ? null : actual));
     }, 3000);
-  };
+  }, []);
+
+  const apilarSnapshotUndo = useCallback((snapshot: ProyectoCasa) => {
+    setHistorialUndo((prev) => [...prev.slice(-(MAX_HISTORIAL_UNDO - 1)), snapshot]);
+  }, []);
+
+  const aplicarCambioProyecto = useCallback(
+    (siguiente: ProyectoCasa, claveAgrupacion?: string) => {
+      const actual = proyectoRef.current;
+      if (actual && !arrastreEnCursoRef.current) {
+        const ahora = Date.now();
+        const rafaga = ultimaRafagaUndoRef.current;
+        const agrupar =
+          Boolean(claveAgrupacion) &&
+          rafaga !== null &&
+          rafaga.clave === claveAgrupacion &&
+          ahora - rafaga.ts < 650;
+
+        if (!agrupar) {
+          apilarSnapshotUndo(actual);
+        }
+        ultimaRafagaUndoRef.current = claveAgrupacion
+          ? { clave: claveAgrupacion, ts: ahora }
+          : null;
+      }
+      setProyecto(siguiente);
+    },
+    [apilarSnapshotUndo],
+  );
+
+  const handleDeshacer = useCallback(() => {
+    setHistorialUndo((prev) => {
+      if (prev.length === 0) return prev;
+      const anterior = prev[prev.length - 1];
+      setProyecto(anterior);
+      setElementoSeleccionado(null);
+      ultimaRafagaUndoRef.current = null;
+      mostrarToast('Último cambio deshecho.');
+      return prev.slice(0, -1);
+    });
+  }, [mostrarToast]);
+
+  // Atajo global Ctrl+Z / Cmd+Z (respetando la edición de texto activa dentro de un input/textarea)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+      if (e.key.toLowerCase() !== 'z') return;
+
+      const activo = document.activeElement;
+      const editandoTexto =
+        activo instanceof HTMLInputElement ||
+        activo instanceof HTMLTextAreaElement ||
+        (activo instanceof HTMLElement && activo.isContentEditable);
+      if (editandoTexto) return;
+
+      if (historialUndo.length > 0) {
+        e.preventDefault();
+        handleDeshacer();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleDeshacer, historialUndo.length]);
 
   const abrirSelectorArchivo = () => {
     setErrorImportacion(null);
@@ -107,6 +177,8 @@ export default function App() {
       const parsed = JSON.parse(texto);
       const normalizado = normalizarProyectoCasa(parsed);
       setProyecto(normalizado);
+      setHistorialUndo([]);
+      ultimaRafagaUndoRef.current = null;
       const primeraPlanta = normalizado.plantas[0];
       setPlantaActivaId(primeraPlanta?.id ?? '');
       setHabitacionSeleccionadaId(primeraPlanta?.habitaciones[0]?.id ?? null);
@@ -125,6 +197,8 @@ export default function App() {
   const handleCrearDesdeCero = () => {
     const nuevo = crearProyectoDesdeCero();
     setProyecto(nuevo);
+    setHistorialUndo([]);
+    ultimaRafagaUndoRef.current = null;
     setPlantaActivaId(nuevo.plantas[0].id);
     setHabitacionSeleccionadaId(nuevo.plantas[0].habitaciones[0]?.id ?? null);
     setErrorImportacion(null);
@@ -139,10 +213,13 @@ export default function App() {
 
   const handleCambiarOrientacion = (grados: number) => {
     if (!proyecto) return;
-    setProyecto({
-      ...proyecto,
-      orientacionNorteGrados: normalizarGrados(grados),
-    });
+    aplicarCambioProyecto(
+      {
+        ...proyecto,
+        orientacionNorteGrados: normalizarGrados(grados),
+      },
+      'orientacion',
+    );
   };
 
   const handleSeleccionarHabitacion = (id: string) => {
@@ -159,34 +236,60 @@ export default function App() {
   };
 
   const handleInicioInteraccion = () => {
+    arrastreEnCursoRef.current = true;
+    proyectoAntesInteraccionRef.current = proyectoRef.current;
     setArrastreEnCurso(true);
   };
 
   const handleFinInteraccion = () => {
+    arrastreEnCursoRef.current = false;
     setArrastreEnCurso(false);
+    const antes = proyectoAntesInteraccionRef.current;
+    const despues = proyectoRef.current;
+    if (antes && despues && antes !== despues) {
+      apilarSnapshotUndo(antes);
+      ultimaRafagaUndoRef.current = null;
+    }
+    proyectoAntesInteraccionRef.current = null;
   };
 
   const handleActualizarHabitacion = (habActualizada: Habitacion) => {
     if (!proyecto || !plantaActiva) return;
-    setProyecto({
-      ...proyecto,
-      plantas: proyecto.plantas.map((p) =>
-        p.id === plantaActiva.id
-          ? {
-              ...p,
-              habitaciones: p.habitaciones.map((h) =>
-                h.id === habActualizada.id ? habActualizada : h,
-              ),
-            }
-          : p,
-      ),
-    });
+    aplicarCambioProyecto(
+      {
+        ...proyecto,
+        plantas: proyecto.plantas.map((p) =>
+          p.id === plantaActiva.id
+            ? {
+                ...p,
+                habitaciones: p.habitaciones.map((h) =>
+                  h.id === habActualizada.id ? habActualizada : h,
+                ),
+              }
+            : p,
+        ),
+      },
+      `hab:${habActualizada.id}`,
+    );
+  };
+
+  const handleActualizarHabitacionesPlanta = (habitacionesActualizadas: Habitacion[]) => {
+    if (!proyecto || !plantaActiva) return;
+    aplicarCambioProyecto(
+      {
+        ...proyecto,
+        plantas: proyecto.plantas.map((p) =>
+          p.id === plantaActiva.id ? { ...p, habitaciones: habitacionesActualizadas } : p,
+        ),
+      },
+      `planta:${plantaActiva.id}:${habitacionSeleccionadaId ?? ''}`,
+    );
   };
 
   const handleAnadirHabitacion = () => {
     if (!proyecto || !plantaActiva) return;
     const nueva = crearHabitacionNueva(plantaActiva);
-    setProyecto({
+    aplicarCambioProyecto({
       ...proyecto,
       plantas: proyecto.plantas.map((p) =>
         p.id === plantaActiva.id ? { ...p, habitaciones: [...p.habitaciones, nueva] } : p,
@@ -203,7 +306,7 @@ export default function App() {
     if (!window.confirm(`¿Eliminar la habitación "${objetivo.nombre}"?`)) return;
 
     const restantes = plantaActiva.habitaciones.filter((h) => h.id !== id);
-    setProyecto({
+    aplicarCambioProyecto({
       ...proyecto,
       plantas: proyecto.plantas.map((p) =>
         p.id === plantaActiva.id ? { ...p, habitaciones: restantes } : p,
@@ -265,6 +368,9 @@ export default function App() {
         }}
         onImportar={abrirSelectorArchivo}
         onExportar={handleExportar}
+        puedeDeshacer={historialUndo.length > 0}
+        cantidadUndo={historialUndo.length}
+        onDeshacer={handleDeshacer}
         onToggleEditorMovil={() => setEditorMovilAbierto((v) => !v)}
         mostrarBotonEditor={mostrarPanelEditor}
       />
@@ -293,6 +399,7 @@ export default function App() {
               focoCampo={focoCampo}
               onSeleccionarHabitacion={handleSeleccionarHabitacion}
               onActualizarHabitacion={handleActualizarHabitacion}
+              onActualizarHabitacionesPlanta={handleActualizarHabitacionesPlanta}
               onAnadirHabitacion={handleAnadirHabitacion}
               onEliminarHabitacion={handleEliminarHabitacion}
             />
@@ -318,6 +425,7 @@ export default function App() {
                 onSeleccionarElemento={setElementoSeleccionado}
                 onSeleccionarHabitacion={handleSeleccionarHabitacion}
                 onActualizarHabitacion={handleActualizarHabitacion}
+                onActualizarHabitacionesPlanta={handleActualizarHabitacionesPlanta}
                 onAnadirHabitacion={handleAnadirHabitacion}
                 onEliminarHabitacion={handleEliminarHabitacion}
                 onCerrarMovil={() => setEditorMovilAbierto(false)}

@@ -120,3 +120,17 @@ La aplicación incorpora un módulo de cálculo automático de superficies en ti
 3. **Superficie de paredes:**
    - **Paredes brutas:** suma de las paredes con tabique real, excluyendo por completo las paredes con `tipo: "abierta"`, descontando `tramoAbiertoCm` en las paredes con `tipo: "parcial"` y respetando las alturas rebajadas definidas en `zonasTecho`.
    - **Paredes netas:** superficie de paredes brutas menos el área de huecos de **puertas** y **ventanas**, ofreciendo además una **opción en la UI** para restar también el área frontal de los **armarios empotrados** (`tipo: "armario_empotrado"`).
+
+---
+
+## 9. Desplazamiento rígido en cadena, recolocación magnética e historial Deshacer
+
+- **Regla estricta de desplazamiento rígido:** al modificar `anchoCm`, `largoCm`, `recorte.anchoCm`, `recorte.largoCm` o los tramos restantes de una habitación, **nunca** se alteran las dimensiones ni el recorte de ninguna habitación vecina; únicamente se traslada su posición (`x` o `y`).
+- **Dos modos en el Panel Editor:**
+  - **«Pegadas (empujar / tirar)»** (activo por defecto): propaga el desplazamiento en cadena mediante **BFS** con conjunto `Set` de visitados (sin desplazamientos dobles) usando los segmentos reales de `getGeometriaHabitacion(hab)` (tolerancia de contacto pared con pared `<= 2 cm` y solapamiento perpendicular `> 5 cm` para ignorar contactos solo por esquina), tanto en habitaciones rectangulares como en L y en sus muros de recorte.
+  - **«Libre (solo esta)»**: redimensiona únicamente la habitación seleccionada de forma aislada.
+- **Elección del borde móvil (Ancla):**
+  - En `anchoCm`: borde **Derecho** (por defecto, `x` fijo) o **Izquierdo** (borde derecho fijo, `x` ajustado en `-delta`).
+  - En `largoCm`: borde **Inferior** (por defecto, `y` fijo) o **Superior** (borde inferior fijo, `y` ajustado en `-delta`).
+- **Modo «Mover habitaciones» en Planta 2D:** desactivado por defecto; al activarlo permite arrastrar cualquier estancia con imán magnético automático (`<= 12 cm`) contra muros y esquinas de otras habitaciones, mostrando líneas guía discontinuas finas y redondeando a `1 cm` entero, sin interferir con el arrastre de puertas/ventanas cuando está desactivado.
+- **Historial «Deshacer» (`Ctrl+Z`):** botón siempre accesible en la barra superior con los últimos **20 cambios** de la sesión para revertir al instante cualquier ajuste de medidas o posición.

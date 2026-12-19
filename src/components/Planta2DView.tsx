@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Compass, Maximize2, Minus, Plus, Ruler } from 'lucide-react';
+import { AlertTriangle, Compass, Magnet, Maximize2, Minus, Move, Plus, Ruler } from 'lucide-react';
 import {
   CampoMedidaHabitacion,
   DeslizamientoCorredera,
@@ -36,6 +36,7 @@ import {
   svgCmAPantallaContenedor,
 } from '../utils/geometria';
 import { etiquetaSegmentoConPosicion, normalizarGrados } from '../utils/orientacion';
+import { GuiaSnap, calcularSnapMagneticoHabitacion } from '../utils/desplazamientoRigido';
 import { formatearM2 } from '../utils/superficies';
 
 interface Planta2DViewProps {
@@ -90,13 +91,25 @@ interface ResizeElem2DState {
 interface TooltipArrastre {
   left: number;
   top: number;
-  modo: 'mover' | 'redimensionar_hueco' | 'redimensionar_elem';
+  modo: 'mover' | 'redimensionar_hueco' | 'redimensionar_elem' | 'mover_habitacion';
   anchoCm?: number;
   altoOFondoCm?: number;
   izqCm?: number;
   derCm?: number;
   pared?: IdPared;
   avisoAbierta?: IdPared;
+  xCm?: number;
+  yCm?: number;
+  snapped?: boolean;
+  nombreHab?: string;
+}
+
+interface DragHabitacionState {
+  habId: string;
+  pointerId: number;
+  habInicial: Habitacion;
+  offsetX: number;
+  offsetY: number;
 }
 
 function calcularBoundsPlanta(habitaciones: Habitacion[]) {
@@ -506,6 +519,13 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
   const [tooltipArrastre, setTooltipArrastre] = useState<TooltipArrastre | null>(null);
   const [paneando, setPaneando] = useState(false);
   const [cotaHover, setCotaHover] = useState<string | null>(null);
+  const [modoMoverHabitaciones, setModoMoverHabitaciones] = useState(false);
+  const [arrastrandoHabId, setArrastrandoHabId] = useState<string | null>(null);
+  const [guiasSnap, setGuiasSnap] = useState<{ x: GuiaSnap | null; y: GuiaSnap | null }>({
+    x: null,
+    y: null,
+  });
+  const dragHabRef = useRef<DragHabitacionState | null>(null);
 
   useEffect(() => {
     setGradosInput(String(orientacionNorteGrados));
@@ -529,6 +549,9 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
 
   useEffect(() => {
     setViewBox(calcularViewBoxInicial());
+    setGuiasSnap({ x: null, y: null });
+    setArrastrandoHabId(null);
+    dragHabRef.current = null;
   }, [planta.id, calcularViewBoxInicial]);
 
   const habitacionSeleccionada = useMemo(
@@ -950,13 +973,85 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     if (dragHuecoRef.current || resizeHuecoRef.current || resizeElemRef.current) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    // Si entra un segundo dedo durante un arrastre de habitación, pasar a pinch-to-zoom limpiamente
+    if (pointersRef.current.size >= 2 && dragHabRef.current) {
+      dragHabRef.current = null;
+      setArrastrandoHabId(null);
+      setGuiasSnap({ x: null, y: null });
+      setTooltipArrastre(null);
+      onFinInteraccion?.();
+    }
+
     const pressedHabId =
       pointersRef.current.size === 1 ? detectarHabitacionEnPunto(e.clientX, e.clientY) : null;
+
+    if (modoMoverHabitaciones && pointersRef.current.size === 1 && pressedHabId && svgRef.current) {
+      const hab = planta.habitaciones.find((h) => h.id === pressedHabId);
+      const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
+      if (hab && pt) {
+        onSeleccionarHabitacion(hab.id);
+        onSeleccionarElemento(null);
+        onInicioInteraccion?.();
+        dragHabRef.current = {
+          habId: hab.id,
+          pointerId: e.pointerId,
+          habInicial: hab,
+          offsetX: pt.x - hab.x,
+          offsetY: pt.y - hab.y,
+        };
+        setArrastrandoHabId(hab.id);
+        setGuiasSnap({ x: null, y: null });
+        const geom = getGeometriaHabitacion(hab);
+        actualizarTooltipDesdeSvg(geom.centroEtiqueta.x, hab.y, {
+          modo: 'mover_habitacion',
+          xCm: Math.round(hab.x),
+          yCm: Math.round(hab.y),
+          snapped: false,
+          nombreHab: hab.nombre,
+        });
+        gestureRef.current = null;
+        return;
+      }
+    }
+
     iniciarGesto(pressedHabId, pointersRef.current.size >= 2);
   };
 
   const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (dragHuecoRef.current || resizeHuecoRef.current || resizeElemRef.current) return;
+
+    if (dragHabRef.current && dragHabRef.current.pointerId === e.pointerId && svgRef.current) {
+      pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
+      if (!pt) return;
+      const drag = dragHabRef.current;
+      const habActual = planta.habitaciones.find((h) => h.id === drag.habId) ?? drag.habInicial;
+      const rawX = pt.x - drag.offsetX;
+      const rawY = pt.y - drag.offsetY;
+      const snap = calcularSnapMagneticoHabitacion(
+        habActual,
+        rawX,
+        rawY,
+        planta.habitaciones,
+        12,
+      );
+
+      setGuiasSnap({ x: snap.guiaX, y: snap.guiaY });
+      const movida: Habitacion = { ...habActual, x: snap.x, y: snap.y };
+      onActualizarHabitacion(movida);
+
+      const geom = getGeometriaHabitacion(movida);
+      actualizarTooltipDesdeSvg(geom.centroEtiqueta.x, movida.y, {
+        modo: 'mover_habitacion',
+        xCm: snap.x,
+        yCm: snap.y,
+        snapped: snap.snappedX || snap.snappedY,
+        nombreHab: movida.nombre,
+      });
+      return;
+    }
+
     if (!pointersRef.current.has(e.pointerId) || !gestureRef.current || !svgRef.current) return;
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
@@ -1012,8 +1107,18 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
 
   const handleSvgPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
     if (dragHuecoRef.current || resizeHuecoRef.current || resizeElemRef.current) return;
-    const g = gestureRef.current;
     pointersRef.current.delete(e.pointerId);
+
+    if (dragHabRef.current && dragHabRef.current.pointerId === e.pointerId) {
+      dragHabRef.current = null;
+      setArrastrandoHabId(null);
+      setGuiasSnap({ x: null, y: null });
+      setTooltipArrastre(null);
+      onFinInteraccion?.();
+      return;
+    }
+
+    const g = gestureRef.current;
 
     if (pointersRef.current.size > 0) {
       iniciarGesto(null, true);
@@ -1089,13 +1194,53 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
         </div>
       </div>
 
-      {/* Leyenda superior izquierda */}
-      <div className="pointer-events-none absolute left-3 top-3 z-10 hidden sm:flex items-center gap-2 rounded-lg border border-slate-200/80 bg-white/90 px-3 py-1.5 text-xs text-slate-600 shadow-sm backdrop-blur">
-        <span className="font-semibold text-slate-800">{planta.nombre}</span>
-        <span>·</span>
-        <span>{planta.habitaciones.length} estancias</span>
-        <span>·</span>
-        <span>Toca una habitación · Arrastra sus puertas/ventanas o estira tiradores</span>
+      {/* Barra superior izquierda: botón Mover habitaciones + leyenda */}
+      <div className="pointer-events-none absolute left-3 top-3 z-10 flex flex-wrap items-center gap-2 pr-14">
+        <button
+          type="button"
+          onClick={() => {
+            setModoMoverHabitaciones((prev) => {
+              const next = !prev;
+              if (next) onSeleccionarElemento(null);
+              return next;
+            });
+            setGuiasSnap({ x: null, y: null });
+          }}
+          aria-pressed={modoMoverHabitaciones}
+          title={
+            modoMoverHabitaciones
+              ? 'Desactivar modo mover habitaciones'
+              : 'Activar arrastre manual de habitaciones con imán magnético (≤ 12 cm)'
+          }
+          className={`pointer-events-auto inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold shadow-sm backdrop-blur transition ${
+            modoMoverHabitaciones
+              ? 'border-amber-400 bg-amber-500 text-white shadow-md hover:bg-amber-600'
+              : 'border-slate-200 bg-white/95 text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <Move className="h-4 w-4" />
+          <span>Mover habitaciones</span>
+          {modoMoverHabitaciones && (
+            <span className="ml-0.5 inline-flex items-center gap-0.5 rounded-md bg-white/20 px-1.5 py-0.5 text-[10px] font-extrabold">
+              <Magnet className="h-3 w-3" />
+              ON
+            </span>
+          )}
+        </button>
+
+        <div className="hidden sm:flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white/90 px-3 py-2 text-xs text-slate-600 shadow-sm backdrop-blur">
+          <span className="font-semibold text-slate-800">{planta.nombre}</span>
+          <span>·</span>
+          <span>{planta.habitaciones.length} estancias</span>
+          <span>·</span>
+          {modoMoverHabitaciones ? (
+            <span className="font-semibold text-amber-700">
+              Arrastra cualquier habitación (imán automático ≤ 12 cm)
+            </span>
+          ) : (
+            <span>Toca una habitación o cota · Arrastra puertas/ventanas</span>
+          )}
+        </div>
       </div>
 
       {/* Etiqueta flotante de cotas en vivo al arrastrar o redimensionar */}
@@ -1112,7 +1257,21 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
               </div>
             )}
             <div className="whitespace-nowrap rounded-xl bg-slate-900/95 px-3 py-1.5 text-xs font-bold text-white shadow-lg ring-1 ring-white/15">
-              {tooltipArrastre.modo === 'redimensionar_elem' ? (
+              {tooltipArrastre.modo === 'mover_habitacion' ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="text-slate-300">{tooltipArrastre.nombreHab}</span>
+                  <span className="text-slate-500">·</span>
+                  <span className="text-sky-300">X: {tooltipArrastre.xCm} cm</span>
+                  <span className="text-slate-500">|</span>
+                  <span className="text-emerald-300">Y: {tooltipArrastre.yCm} cm</span>
+                  {tooltipArrastre.snapped && (
+                    <span className="ml-1 inline-flex items-center gap-0.5 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] text-amber-300">
+                      <Magnet className="h-3 w-3" />
+                      Imán
+                    </span>
+                  )}
+                </span>
+              ) : tooltipArrastre.modo === 'redimensionar_elem' ? (
                 <span className="text-sky-300">
                   {tooltipArrastre.anchoCm} × {tooltipArrastre.altoOFondoCm} cm
                 </span>
@@ -1291,7 +1450,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
         <svg
           ref={svgRef}
           className={`h-full w-full flex-1 select-none ${
-            arrastrandoHuecoId
+            arrastrandoHuecoId || arrastrandoHabId
               ? 'cursor-grabbing'
               : paneando
                 ? 'cursor-grabbing'
@@ -1349,7 +1508,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                   points={polyPoints}
                   fill={hab.esExterior ? '#e7d7c1' : hab.sueloColorHex || '#D8C8B8'}
                   fillOpacity={seleccionada ? 0.95 : 0.78}
-                  className="cursor-pointer"
+                  className={modoMoverHabitaciones ? 'cursor-move' : 'cursor-pointer'}
                 />
                 {hab.esExterior && (
                   <polygon
@@ -1527,9 +1686,9 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                         <g
                           key={`dm-${seg.id}`}
                           transform={`translate(${lx}, ${ly})${vertical ? ' rotate(-90)' : ''}${hovered ? ' scale(1.08)' : ''}`}
-                          pointerEvents="auto"
+                          pointerEvents={modoMoverHabitaciones ? 'none' : 'auto'}
                           role="button"
-                          style={{ cursor: 'pointer' }}
+                          style={{ cursor: modoMoverHabitaciones ? 'move' : 'pointer' }}
                           onPointerEnter={() => setCotaHover(hoverKey)}
                           onPointerLeave={() =>
                             setCotaHover((prev) => (prev === hoverKey ? null : prev))
@@ -1647,9 +1806,9 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                       />
                       <g
                         transform={`translate(${tx}, ${ty})${vertical ? ' rotate(-90)' : ''}${hovered ? ' scale(1.07)' : ''}`}
-                        pointerEvents="auto"
+                        pointerEvents={modoMoverHabitaciones ? 'none' : 'auto'}
                         role="button"
-                        style={{ cursor: 'pointer' }}
+                        style={{ cursor: modoMoverHabitaciones ? 'move' : 'pointer' }}
                         onPointerEnter={() => setCotaHover(hoverKey)}
                         onPointerLeave={() =>
                           setCotaHover((prev) => (prev === hoverKey ? null : prev))
@@ -1710,7 +1869,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
 
           {/* 5. PRIORIDAD 1 y 0: Elementos arquitectónicos, puertas, ventanas y tiradores de la habitación seleccionada */}
           {habitacionSeleccionada && (
-            <g>
+            <g pointerEvents={modoMoverHabitaciones ? 'none' : undefined}>
               {habitacionSeleccionada.elementosArquitectonicos.map((el) => {
                 const isV = elementoEsVerticalEnPlanta(habitacionSeleccionada, el);
                 const w = isV ? el.fondoCm : el.anchoCm;
@@ -1951,6 +2110,33 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                   </g>
                 );
               })}
+            </g>
+          )}
+          {/* 6. Guías discontinuas finas al acoplarse magnéticamente en modo Mover habitaciones */}
+          {(guiasSnap.x || guiasSnap.y) && (
+            <g pointerEvents="none">
+              {guiasSnap.x && (
+                <line
+                  x1={guiasSnap.x.coord}
+                  y1={guiasSnap.x.inicio}
+                  x2={guiasSnap.x.coord}
+                  y2={guiasSnap.x.fin}
+                  stroke="#f59e0b"
+                  strokeWidth={2}
+                  strokeDasharray="6 4"
+                />
+              )}
+              {guiasSnap.y && (
+                <line
+                  x1={guiasSnap.y.inicio}
+                  y1={guiasSnap.y.coord}
+                  x2={guiasSnap.y.fin}
+                  y2={guiasSnap.y.coord}
+                  stroke="#f59e0b"
+                  strokeWidth={2}
+                  strokeDasharray="6 4"
+                />
+              )}
             </g>
           )}
         </svg>

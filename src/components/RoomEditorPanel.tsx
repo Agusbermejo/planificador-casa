@@ -56,6 +56,12 @@ import {
   redondearCm,
 } from '../utils/geometria';
 import { etiquetaSegmentoCompleta, etiquetaSegmentoConPosicion } from '../utils/orientacion';
+import {
+  AnclaHorizontal,
+  AnclaVertical,
+  ModoRedimensionado,
+  aplicarRedimensionadoRigidoEnPlanta,
+} from '../utils/desplazamientoRigido';
 import { generarId } from '../utils/storage';
 
 interface RoomEditorPanelProps {
@@ -70,6 +76,7 @@ interface RoomEditorPanelProps {
   focoCampo?: SolicitudFocoCampo | null;
   onSeleccionarHabitacion: (id: string) => void;
   onActualizarHabitacion: (hab: Habitacion) => void;
+  onActualizarHabitacionesPlanta: (habitaciones: Habitacion[]) => void;
   onAnadirHabitacion: () => void;
   onEliminarHabitacion: (id: string) => void;
   onCerrarMovil?: () => void;
@@ -475,11 +482,15 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
   focoCampo,
   onSeleccionarHabitacion,
   onActualizarHabitacion,
+  onActualizarHabitacionesPlanta,
   onAnadirHabitacion,
   onEliminarHabitacion,
   onCerrarMovil,
 }) => {
   const [dimensionesAbiertas, setDimensionesAbiertas] = useState(true);
+  const [modoRedimensionado, setModoRedimensionado] = useState<ModoRedimensionado>('pegadas');
+  const [anclaHorizontal, setAnclaHorizontal] = useState<AnclaHorizontal>('derecho');
+  const [anclaVertical, setAnclaVertical] = useState<AnclaVertical>('inferior');
   const [campoResaltado, setCampoResaltado] = useState<CampoMedidaHabitacion | null>(null);
   const fieldRefs = useRef<Partial<Record<CampoMedidaHabitacion, HTMLInputElement | null>>>({});
   const ultimoFocoTsRef = useRef<number>(0);
@@ -593,9 +604,8 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
     }
   };
 
-  const patchHab = (parcial: Partial<Habitacion>) => {
-    if (!habitacion) return;
-    const next: Habitacion = { ...habitacion, ...parcial };
+  const construirHabitacionEditada = (base: Habitacion, parcial: Partial<Habitacion>): Habitacion => {
+    const next: Habitacion = { ...base, ...parcial };
 
     // Mantener recorte dentro de [10, dim - 10] si es forma L
     if (next.forma === 'L' && next.recorte) {
@@ -638,7 +648,39 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
         };
       });
     }
-    onActualizarHabitacion(next);
+    return next;
+  };
+
+  const patchHab = (parcial: Partial<Habitacion>) => {
+    if (!habitacion) return;
+    onActualizarHabitacion(construirHabitacionEditada(habitacion, parcial));
+  };
+
+  const patchMedidaRigida = (parcial: Partial<Habitacion>) => {
+    if (!habitacion) return;
+    const ajustado: Partial<Habitacion> = { ...parcial };
+
+    if (parcial.anchoCm !== undefined && anclaHorizontal === 'izquierdo') {
+      const delta = parcial.anchoCm - habitacion.anchoCm;
+      ajustado.x = redondearCm(habitacion.x - delta);
+    }
+    if (parcial.largoCm !== undefined && anclaVertical === 'superior') {
+      const delta = parcial.largoCm - habitacion.largoCm;
+      ajustado.y = redondearCm(habitacion.y - delta);
+    }
+
+    const next = construirHabitacionEditada(habitacion, ajustado);
+    if (modoRedimensionado === 'pegadas') {
+      const actualizadas = aplicarRedimensionadoRigidoEnPlanta(
+        planta.habitaciones,
+        habitacion,
+        next,
+        'pegadas',
+      );
+      onActualizarHabitacionesPlanta(actualizadas);
+    } else {
+      onActualizarHabitacion(next);
+    }
   };
 
   // --- Helpers CRUD ---
@@ -911,6 +953,42 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
 
                 {dimensionesAbiertas && (
                   <div className="space-y-3 border-t border-slate-200 bg-white p-2.5">
+                    {/* Modo de ajuste frente a habitaciones contiguas */}
+                    <div className="space-y-1.5 rounded-xl border border-sky-200/80 bg-sky-50/50 p-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                        Al cambiar medidas
+                      </span>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setModoRedimensionado('pegadas')}
+                          className={`min-h-[38px] rounded-lg px-2 py-1.5 text-[11px] font-bold leading-tight transition ${
+                            modoRedimensionado === 'pegadas'
+                              ? 'bg-sky-600 text-white shadow-xs'
+                              : 'bg-white text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          Pegadas (empujar / tirar)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setModoRedimensionado('libre')}
+                          className={`min-h-[38px] rounded-lg px-2 py-1.5 text-[11px] font-bold leading-tight transition ${
+                            modoRedimensionado === 'libre'
+                              ? 'bg-slate-900 text-white shadow-xs'
+                              : 'bg-white text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          Libre (solo esta)
+                        </button>
+                      </div>
+                      <p className="text-[10.5px] leading-snug text-slate-500">
+                        {modoRedimensionado === 'pegadas'
+                          ? 'Desplaza en cadena las habitaciones vecinas sin cambiar jamás sus medidas.'
+                          : 'Redimensiona solo esta estancia de forma aislada.'}
+                      </p>
+                    </div>
+
                     {/* Forma de habitación: Rectangular o En L */}
                     <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
                       <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
@@ -955,8 +1033,10 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                         const rec = habitacion.recorte;
                         const tramoRestanteH = Math.max(10, redondearCm(habitacion.anchoCm - rec.anchoCm));
                         const tramoRestanteV = Math.max(10, redondearCm(habitacion.largoCm - rec.largoCm));
-                        const updateRecorte = (parcialRec: Partial<typeof rec>) =>
-                          patchHab({ recorte: { ...rec, ...parcialRec } });
+                        const updateEsquinaRecorte = (esquina: EsquinaRecorte) =>
+                          patchHab({ recorte: { ...rec, esquina } });
+                        const updateMedidasRecorte = (parcialRec: Partial<typeof rec>) =>
+                          patchMedidaRigida({ recorte: { ...rec, ...parcialRec } });
                         return (
                           <div className="space-y-2 pt-1">
                             <div>
@@ -968,7 +1048,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                   <button
                                     key={esq}
                                     type="button"
-                                    onClick={() => updateRecorte({ esquina: esq })}
+                                    onClick={() => updateEsquinaRecorte(esq)}
                                     className={`min-h-[36px] rounded-lg text-xs font-bold transition ${
                                       rec.esquina === esq
                                         ? 'bg-sky-600 text-white shadow-xs'
@@ -986,7 +1066,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                 value={rec.anchoCm}
                                 min={10}
                                 max={Math.max(10, habitacion.anchoCm - 10)}
-                                onChange={(val) => updateRecorte({ anchoCm: val })}
+                                onChange={(val) => updateMedidasRecorte({ anchoCm: val })}
                                 resetKey={habitacion.id}
                                 highlighted={campoResaltado === 'recorteAnchoCm'}
                                 inputRef={(el) => {
@@ -999,7 +1079,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                 min={10}
                                 max={Math.max(10, habitacion.anchoCm - 10)}
                                 onChange={(val) =>
-                                  updateRecorte({
+                                  updateMedidasRecorte({
                                     anchoCm: Math.max(10, redondearCm(habitacion.anchoCm - val)),
                                   })
                                 }
@@ -1014,7 +1094,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                 value={rec.largoCm}
                                 min={10}
                                 max={Math.max(10, habitacion.largoCm - 10)}
-                                onChange={(val) => updateRecorte({ largoCm: val })}
+                                onChange={(val) => updateMedidasRecorte({ largoCm: val })}
                                 resetKey={habitacion.id}
                                 highlighted={campoResaltado === 'recorteLargoCm'}
                                 inputRef={(el) => {
@@ -1027,7 +1107,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                 min={10}
                                 max={Math.max(10, habitacion.largoCm - 10)}
                                 onChange={(val) =>
-                                  updateRecorte({
+                                  updateMedidasRecorte({
                                     largoCm: Math.max(10, redondearCm(habitacion.largoCm - val)),
                                   })
                                 }
@@ -1043,30 +1123,87 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                       })()}
                     </div>
 
-                    {/* Medidas principales */}
+                    {/* Medidas principales con ancla de borde móvil */}
                     <div className="grid grid-cols-2 gap-2.5">
-                      <DecimalField
-                        label="Ancho (E–O)"
-                        value={habitacion.anchoCm}
-                        min={20}
-                        onChange={(v) => patchHab({ anchoCm: v })}
-                        resetKey={habitacion.id}
-                        highlighted={campoResaltado === 'anchoCm'}
-                        inputRef={(el) => {
-                          fieldRefs.current.anchoCm = el;
-                        }}
-                      />
-                      <DecimalField
-                        label="Largo (N–S)"
-                        value={habitacion.largoCm}
-                        min={20}
-                        onChange={(v) => patchHab({ largoCm: v })}
-                        resetKey={habitacion.id}
-                        highlighted={campoResaltado === 'largoCm'}
-                        inputRef={(el) => {
-                          fieldRefs.current.largoCm = el;
-                        }}
-                      />
+                      <div className="flex flex-col gap-1.5">
+                        <DecimalField
+                          label="Ancho (E–O)"
+                          value={habitacion.anchoCm}
+                          min={20}
+                          onChange={(v) => patchMedidaRigida({ anchoCm: v })}
+                          resetKey={habitacion.id}
+                          highlighted={campoResaltado === 'anchoCm'}
+                          inputRef={(el) => {
+                            fieldRefs.current.anchoCm = el;
+                          }}
+                        />
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                            Mover borde
+                          </span>
+                          <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-0.5">
+                            {(
+                              [
+                                { id: 'derecho', label: 'Derecho' },
+                                { id: 'izquierdo', label: 'Izquierdo' },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setAnclaHorizontal(opt.id)}
+                                className={`min-h-[28px] rounded-md px-1.5 py-0.5 text-[11px] font-bold transition ${
+                                  anclaHorizontal === opt.id
+                                    ? 'bg-white text-sky-700 shadow-xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <DecimalField
+                          label="Largo (N–S)"
+                          value={habitacion.largoCm}
+                          min={20}
+                          onChange={(v) => patchMedidaRigida({ largoCm: v })}
+                          resetKey={habitacion.id}
+                          highlighted={campoResaltado === 'largoCm'}
+                          inputRef={(el) => {
+                            fieldRefs.current.largoCm = el;
+                          }}
+                        />
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                            Mover borde
+                          </span>
+                          <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-0.5">
+                            {(
+                              [
+                                { id: 'inferior', label: 'Inferior' },
+                                { id: 'superior', label: 'Superior' },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setAnclaVertical(opt.id)}
+                                className={`min-h-[28px] rounded-md px-1.5 py-0.5 text-[11px] font-bold transition ${
+                                  anclaVertical === opt.id
+                                    ? 'bg-white text-sky-700 shadow-xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
                       <DecimalField
                         label="Posición X"
                         value={habitacion.x}

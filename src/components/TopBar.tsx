@@ -7,6 +7,7 @@ import {
   LayoutGrid,
   PanelLeft,
   SlidersHorizontal,
+  Undo2,
   Upload,
 } from 'lucide-react';
 import { Planta, VistaActiva } from '../types/casa';
@@ -20,6 +21,9 @@ interface TopBarProps {
   onCambiarVista: (vista: VistaActiva) => void;
   onImportar: () => void;
   onExportar: () => void;
+  puedeDeshacer: boolean;
+  cantidadUndo: number;
+  onDeshacer: () => void;
   onToggleEditorMovil: () => void;
   mostrarBotonEditor: boolean;
 }
@@ -40,6 +44,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   onCambiarVista,
   onImportar,
   onExportar,
+  puedeDeshacer,
+  cantidadUndo,
+  onDeshacer,
   onToggleEditorMovil,
   mostrarBotonEditor,
 }) => {
@@ -120,6 +127,25 @@ export const TopBar: React.FC<TopBarProps> = ({
               <span>Editar</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={onDeshacer}
+            disabled={!puedeDeshacer}
+            title={
+              puedeDeshacer
+                ? `Deshacer último cambio (Ctrl+Z) · ${cantidadUndo} disponibles`
+                : 'No hay cambios para deshacer (Ctrl+Z)'
+            }
+            aria-label="Deshacer último cambio"
+            className={`flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition sm:text-sm ${
+              puedeDeshacer
+                ? 'border-slate-700 bg-slate-800 text-slate-100 hover:bg-slate-700'
+                : 'cursor-not-allowed border-slate-800 bg-slate-900/60 text-slate-500'
+            }`}
+          >
+            <Undo2 className="h-4 w-4 text-amber-400" />
+            <span className="hidden md:inline">Deshacer</span>
+          </button>
           <button
             type="button"
             onClick={onImportar}
