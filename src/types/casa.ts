@@ -463,12 +463,21 @@ export function resolverConfigSofaL(m: Mueble): ConfigSofaLResuelta {
   };
 }
 
+export interface GeometriaDibujoHabitacion {
+  x: number;
+  y: number;
+  anchoCm: number;
+  largoCm: number;
+  recorte?: RecorteHabitacionL;
+}
+
 export interface Habitacion {
   id: string;
   nombre: string;
   tipo: TipoHabitacion;
   forma?: FormaHabitacion;
   recorte?: RecorteHabitacionL;
+  geometriaDibujo?: GeometriaDibujoHabitacion;
   esExterior: boolean;
   grupoHabitacion?: string;
   x: number;
@@ -491,6 +500,16 @@ export interface Habitacion {
   muebles: Mueble[];
 }
 
+export function crearInstantaneaGeometriaDibujo(hab: Habitacion): GeometriaDibujoHabitacion {
+  return {
+    x: hab.x,
+    y: hab.y,
+    anchoCm: hab.anchoCm,
+    largoCm: hab.largoCm,
+    ...(hab.forma === 'L' && hab.recorte ? { recorte: { ...hab.recorte } } : {}),
+  };
+}
+
 export interface Planta {
   id: string;
   nombre: string;
@@ -503,6 +522,7 @@ export interface ProyectoCasa {
   version: number;
   nombreProyecto: string;
   orientacionNorteGrados?: number;
+  bloquearDibujoPlano?: boolean;
   paletaPinturas?: MuestraPintura[];
   plantas: Planta[];
 }
@@ -721,6 +741,37 @@ export function normalizarProyectoCasa(raw: unknown): ProyectoCasa {
           ? h.muebles.map((mRaw, mIdx) => normalizarMueble(mRaw, mIdx))
           : [],
       };
+      if (h.geometriaDibujo && typeof h.geometriaDibujo === 'object') {
+        const gd = h.geometriaDibujo as Record<string, unknown>;
+        const gdAncho = Math.max(10, asNum(gd.anchoCm, anchoCm));
+        const gdLargo = Math.max(10, asNum(gd.largoCm, largoCm));
+        const geometriaDibujo: GeometriaDibujoHabitacion = {
+          x: asNum(gd.x, hab.x),
+          y: asNum(gd.y, hab.y),
+          anchoCm: gdAncho,
+          largoCm: gdLargo,
+        };
+        if (gd.recorte && typeof gd.recorte === 'object') {
+          const gdRec = gd.recorte as Record<string, unknown>;
+          const esqRaw = gdRec.esquina;
+          const esquina: EsquinaRecorte =
+            esqRaw === 'NO' || esqRaw === 'NE' || esqRaw === 'SO' || esqRaw === 'SE'
+              ? esqRaw
+              : 'NE';
+          geometriaDibujo.recorte = {
+            esquina,
+            anchoCm: Math.max(
+              10,
+              Math.min(gdAncho - 10, asNum(gdRec.anchoCm, Math.round(gdAncho / 3))),
+            ),
+            largoCm: Math.max(
+              10,
+              Math.min(gdLargo - 10, asNum(gdRec.largoCm, Math.round(gdLargo / 3))),
+            ),
+          };
+        }
+        hab.geometriaDibujo = geometriaDibujo;
+      }
       if (typeof h.grupoHabitacion === 'string' && h.grupoHabitacion.trim() !== '') {
         hab.grupoHabitacion = h.grupoHabitacion.trim();
       }
@@ -777,6 +828,10 @@ export function normalizarProyectoCasa(raw: unknown): ProyectoCasa {
   if (obj.orientacionNorteGrados !== undefined && obj.orientacionNorteGrados !== null) {
     const rawDeg = asNum(obj.orientacionNorteGrados, 0);
     proyecto.orientacionNorteGrados = ((Math.round(rawDeg) % 360) + 360) % 360;
+  }
+
+  if (typeof obj.bloquearDibujoPlano === 'boolean') {
+    proyecto.bloquearDibujoPlano = obj.bloquearDibujoPlano;
   }
 
   return proyecto;

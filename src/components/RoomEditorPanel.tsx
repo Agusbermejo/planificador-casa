@@ -8,12 +8,15 @@ import {
   Copy,
   DoorOpen,
   Layers,
+  Lock,
   Paintbrush,
   Palette,
   Plus,
+  RefreshCw,
   RotateCw,
   Square,
   Trash2,
+  Unlock,
   Wrench,
   X,
   Zap,
@@ -53,6 +56,7 @@ import {
   Ventana,
   VistaActiva,
   ZonaTecho,
+  crearInstantaneaGeometriaDibujo,
   normalizarHexColor,
   obtenerColorTechoHabitacion,
   obtenerColorZonaTecho,
@@ -92,6 +96,9 @@ interface RoomEditorPanelProps {
   onCambiarPared: (dir: IdPared) => void;
   vistaActiva: VistaActiva;
   orientacionNorteGrados: number;
+  bloquearDibujoPlano: boolean;
+  onToggleBloquearDibujoPlano: () => void;
+  onReajustarDibujoAMedidasReales: () => void;
   elementoSeleccionado?: ElementoSeleccionado | null;
   onSeleccionarElemento?: (sel: ElementoSeleccionado | null) => void;
   focoCampo?: SolicitudFocoCampo | null;
@@ -501,6 +508,9 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
   onCambiarPared,
   vistaActiva,
   orientacionNorteGrados,
+  bloquearDibujoPlano,
+  onToggleBloquearDibujoPlano,
+  onReajustarDibujoAMedidasReales,
   elementoSeleccionado,
   onSeleccionarElemento,
   focoCampo,
@@ -689,6 +699,11 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
 
   const patchMedidaRigida = (parcial: Partial<Habitacion>) => {
     if (!habitacion) return;
+    if (bloquearDibujoPlano) {
+      // Con el dibujo bloqueado, solo cambian las medidas reales (nunca geometriaDibujo ni vecinas)
+      onActualizarHabitacion(construirHabitacionEditada(habitacion, parcial));
+      return;
+    }
     const ajustado: Partial<Habitacion> = { ...parcial };
 
     if (parcial.anchoCm !== undefined && anclaHorizontal === 'izquierdo') {
@@ -1054,16 +1069,75 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
 
                 {dimensionesAbiertas && (
                   <div className="space-y-3 border-t border-slate-200 bg-white p-2.5">
+                    {/* Modo Bloquear dibujo del plano */}
+                    <div
+                      className={`space-y-2 rounded-xl border p-2.5 transition ${
+                        bloquearDibujoPlano
+                          ? 'border-indigo-300 bg-indigo-50/70'
+                          : 'border-slate-200 bg-slate-50/70'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={onToggleBloquearDibujoPlano}
+                        aria-pressed={bloquearDibujoPlano}
+                        className={`flex min-h-[40px] w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-bold transition ${
+                          bloquearDibujoPlano
+                            ? 'bg-indigo-600 text-white shadow-xs hover:bg-indigo-700'
+                            : 'bg-white text-slate-800 border border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          {bloquearDibujoPlano ? (
+                            <Lock className="h-3.5 w-3.5 shrink-0" />
+                          ) : (
+                            <Unlock className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                          )}
+                          <span>Bloquear dibujo del plano</span>
+                        </span>
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold uppercase ${
+                            bloquearDibujoPlano
+                              ? 'bg-white/20 text-white'
+                              : 'bg-slate-200 text-slate-600'
+                          }`}
+                        >
+                          {bloquearDibujoPlano ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+                      <p className="text-[10.5px] leading-snug text-slate-600">
+                        {bloquearDibujoPlano
+                          ? 'Las medidas reales (ancho, largo y recorte) se editan sin mover ni solapar el dibujo. Alzado 2D, m², conflictos y alturas 3D son siempre reales 1:1.'
+                          : 'Congela el esquema actual para poder afinar medidas reales de cualquier estancia sin alterar habitaciones vecinas.'}
+                      </p>
+                      {(bloquearDibujoPlano ||
+                        planta.habitaciones.some((h) => Boolean(h.geometriaDibujo))) && (
+                        <button
+                          type="button"
+                          onClick={onReajustarDibujoAMedidasReales}
+                          className="inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-700 transition hover:bg-indigo-50"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          <span>Reajustar dibujo a medidas reales</span>
+                        </button>
+                      )}
+                    </div>
+
                     {/* Modo de ajuste frente a habitaciones contiguas */}
-                    <div className="space-y-1.5 rounded-xl border border-sky-200/80 bg-sky-50/50 p-2">
+                    <div
+                      className={`space-y-1.5 rounded-xl border border-sky-200/80 bg-sky-50/50 p-2 ${
+                        bloquearDibujoPlano ? 'opacity-55' : ''
+                      }`}
+                    >
                       <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
                         Al cambiar medidas
                       </span>
                       <div className="grid grid-cols-2 gap-1.5">
                         <button
                           type="button"
+                          disabled={bloquearDibujoPlano}
                           onClick={() => setModoRedimensionado('pegadas')}
-                          className={`min-h-[38px] rounded-lg px-2 py-1.5 text-[11px] font-bold leading-tight transition ${
+                          className={`min-h-[38px] rounded-lg px-2 py-1.5 text-[11px] font-bold leading-tight transition disabled:cursor-not-allowed ${
                             modoRedimensionado === 'pegadas'
                               ? 'bg-sky-600 text-white shadow-xs'
                               : 'bg-white text-slate-700 hover:bg-slate-100'
@@ -1073,8 +1147,9 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                         </button>
                         <button
                           type="button"
+                          disabled={bloquearDibujoPlano}
                           onClick={() => setModoRedimensionado('libre')}
-                          className={`min-h-[38px] rounded-lg px-2 py-1.5 text-[11px] font-bold leading-tight transition ${
+                          className={`min-h-[38px] rounded-lg px-2 py-1.5 text-[11px] font-bold leading-tight transition disabled:cursor-not-allowed ${
                             modoRedimensionado === 'libre'
                               ? 'bg-slate-900 text-white shadow-xs'
                               : 'bg-white text-slate-700 hover:bg-slate-100'
@@ -1084,9 +1159,11 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                         </button>
                       </div>
                       <p className="text-[10.5px] leading-snug text-slate-500">
-                        {modoRedimensionado === 'pegadas'
-                          ? 'Desplaza en cadena las habitaciones vecinas sin cambiar jamás sus medidas.'
-                          : 'Redimensiona solo esta estancia de forma aislada.'}
+                        {bloquearDibujoPlano
+                          ? 'Desactivado mientras «Bloquear dibujo» está activo: nunca desplaza vecinas ni altera geometriaDibujo.'
+                          : modoRedimensionado === 'pegadas'
+                            ? 'Desplaza en cadena las habitaciones vecinas sin cambiar jamás sus medidas.'
+                            : 'Redimensiona solo esta estancia de forma aislada.'}
                       </p>
                     </div>
 
@@ -1238,7 +1315,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                             fieldRefs.current.anchoCm = el;
                           }}
                         />
-                        <div className="flex flex-col gap-0.5">
+                        <div className={`flex flex-col gap-0.5 ${bloquearDibujoPlano ? 'opacity-50' : ''}`}>
                           <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
                             Mover borde
                           </span>
@@ -1252,8 +1329,9 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                               <button
                                 key={opt.id}
                                 type="button"
+                                disabled={bloquearDibujoPlano}
                                 onClick={() => setAnclaHorizontal(opt.id)}
-                                className={`min-h-[28px] rounded-md px-1.5 py-0.5 text-[11px] font-bold transition ${
+                                className={`min-h-[28px] rounded-md px-1.5 py-0.5 text-[11px] font-bold transition disabled:cursor-not-allowed ${
                                   anclaHorizontal === opt.id
                                     ? 'bg-white text-sky-700 shadow-xs'
                                     : 'text-slate-600 hover:text-slate-900'
@@ -1278,7 +1356,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                             fieldRefs.current.largoCm = el;
                           }}
                         />
-                        <div className="flex flex-col gap-0.5">
+                        <div className={`flex flex-col gap-0.5 ${bloquearDibujoPlano ? 'opacity-50' : ''}`}>
                           <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
                             Mover borde
                           </span>
@@ -1292,8 +1370,9 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                               <button
                                 key={opt.id}
                                 type="button"
+                                disabled={bloquearDibujoPlano}
                                 onClick={() => setAnclaVertical(opt.id)}
-                                className={`min-h-[28px] rounded-md px-1.5 py-0.5 text-[11px] font-bold transition ${
+                                className={`min-h-[28px] rounded-md px-1.5 py-0.5 text-[11px] font-bold transition disabled:cursor-not-allowed ${
                                   anclaVertical === opt.id
                                     ? 'bg-white text-sky-700 shadow-xs'
                                     : 'text-slate-600 hover:text-slate-900'
@@ -1306,15 +1385,47 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                         </div>
                       </div>
                       <DecimalField
-                        label="Posición X"
-                        value={habitacion.x}
-                        onChange={(v) => patchHab({ x: v })}
+                        label={bloquearDibujoPlano ? 'Posición X (dibujo)' : 'Posición X'}
+                        value={
+                          bloquearDibujoPlano
+                            ? (habitacion.geometriaDibujo?.x ?? habitacion.x)
+                            : habitacion.x
+                        }
+                        onChange={(v) => {
+                          if (bloquearDibujoPlano) {
+                            patchHab({
+                              geometriaDibujo: {
+                                ...(habitacion.geometriaDibujo ??
+                                  crearInstantaneaGeometriaDibujo(habitacion)),
+                                x: v,
+                              },
+                            });
+                          } else {
+                            patchHab({ x: v });
+                          }
+                        }}
                         resetKey={habitacion.id}
                       />
                       <DecimalField
-                        label="Posición Y"
-                        value={habitacion.y}
-                        onChange={(v) => patchHab({ y: v })}
+                        label={bloquearDibujoPlano ? 'Posición Y (dibujo)' : 'Posición Y'}
+                        value={
+                          bloquearDibujoPlano
+                            ? (habitacion.geometriaDibujo?.y ?? habitacion.y)
+                            : habitacion.y
+                        }
+                        onChange={(v) => {
+                          if (bloquearDibujoPlano) {
+                            patchHab({
+                              geometriaDibujo: {
+                                ...(habitacion.geometriaDibujo ??
+                                  crearInstantaneaGeometriaDibujo(habitacion)),
+                                y: v,
+                              },
+                            });
+                          } else {
+                            patchHab({ y: v });
+                          }
+                        }}
                         resetKey={habitacion.id}
                       />
                       <DecimalField

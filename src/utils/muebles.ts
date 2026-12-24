@@ -11,7 +11,7 @@ import {
 import {
   Punto2D,
   SegmentoPared,
-  getGeometriaHabitacion,
+  getGeometriaRealHabitacion,
   obtenerGeometriaHuecoEnSegmento,
   puntoEnPoligono,
   redondearCm,
@@ -240,7 +240,7 @@ export interface SiluetaMuebleAlzado {
 const DEG2RAD = Math.PI / 180;
 
 export function crearMuebleDesdePlantilla(hab: Habitacion, plantilla: PlantillaMueble): Mueble {
-  const geom = getGeometriaHabitacion(hab);
+  const geom = getGeometriaRealHabitacion(hab);
   const cxLocal = geom.centroEtiqueta.x - hab.x;
   const cyLocal = geom.centroEtiqueta.y - hab.y;
   const xCm = Math.round(cxLocal - plantilla.anchoCm / 2);
@@ -452,7 +452,7 @@ export function calcularSnapMueble2D(
   const baseY = Math.round(rawYCm);
   const tentativo: Mueble = { ...mueble, xCm: baseX, yCm: baseY };
   const gA = obtenerGeometriaMuebleMundo(hab, tentativo);
-  const segsHab = getGeometriaHabitacion(hab).segmentosPared;
+  const segsHab = getGeometriaRealHabitacion(hab).segmentosPared;
 
   const targetXs: { coord: number; minY: number; maxY: number }[] = [];
   const targetYs: { coord: number; minX: number; maxX: number }[] = [];
@@ -541,7 +541,7 @@ export function calcularSnapMueble2D(
  */
 export function calcularCotasPasoLibreMueble(hab: Habitacion, mueble: Mueble): CotaPasoLibre[] {
   const g = obtenerGeometriaMuebleMundo(hab, mueble);
-  const segs = getGeometriaHabitacion(hab).segmentosPared;
+  const segs = getGeometriaRealHabitacion(hab).segmentosPared;
   const res: CotaPasoLibre[] = [];
 
   // Izquierda (rayo hacia -X en banda [minY, maxY])
@@ -721,7 +721,7 @@ function muebleIntersectaSectorBarrido(
  * 2) Invade el arco de barrido de una puerta o ventana abatible hacia el interior.
  */
 export function detectarConflictosMueble(hab: Habitacion, mueble: Mueble): ConflictosMueble {
-  const geomHab = getGeometriaHabitacion(hab);
+  const geomHab = getGeometriaRealHabitacion(hab);
   const g = obtenerGeometriaMuebleMundo(hab, mueble);
 
   // 1. Verificar vértices, puntos medios de aristas y centros de módulos reales frente al polígono de la habitación

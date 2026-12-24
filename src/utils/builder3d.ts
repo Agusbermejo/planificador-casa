@@ -22,8 +22,10 @@ import { getPoligonoMuebleLocal } from './muebles';
 import {
   SegmentoPared,
   elementoEsVerticalEnPlanta,
-  getGeometriaHabitacion,
+  getGeometriaVisualHabitacion,
+  obtenerFactorEscalaSegmento,
   obtenerSegmentosParedInterior,
+  puntoLocalRealAPlantaVisual,
 } from './geometria';
 
 export type Alcance3D = 'planta' | 'casa';
@@ -100,8 +102,8 @@ function colorSeguro(hex: string | undefined, fallback: string): THREE.Color {
  * cada vértice (vx, vy) en cm del plano 2D cae exactamente en (vx/100, 0, +vy/100) en 3D
  * y la extrusión +Z apunta hacia +Y (arriba).
  */
-function crearShapeDesdePoligono2D(hab: Habitacion): THREE.Shape {
-  const { vertices } = getGeometriaHabitacion(hab);
+function crearShapeDesdePoligono2D(hab: Habitacion, bloquearDibujoPlano = false): THREE.Shape {
+  const { vertices } = getGeometriaVisualHabitacion(hab, bloquearDibujoPlano);
   const shape = new THREE.Shape();
   vertices.forEach((v, i) => {
     const sx = v.x * CM_TO_M;
@@ -482,16 +484,23 @@ function construirElemento3D(
   el: ElementoArquitectonico,
   yBaseM: number,
   plantaId: string,
+  bloquearDibujoPlano = false,
 ): THREE.Group {
   const grp = new THREE.Group();
   const isV = elementoEsVerticalEnPlanta(hab, el);
-  const dimX = Math.max(0.05, (isV ? el.fondoCm : el.anchoCm) * CM_TO_M);
-  const dimZ = Math.max(0.05, (isV ? el.anchoCm : el.fondoCm) * CM_TO_M);
+  const wReal = isV ? el.fondoCm : el.anchoCm;
+  const hReal = isV ? el.anchoCm : el.fondoCm;
+  const p0 = puntoLocalRealAPlantaVisual(hab, el.x, el.y, bloquearDibujoPlano);
+  const p1 = puntoLocalRealAPlantaVisual(hab, el.x + wReal, el.y + hReal, bloquearDibujoPlano);
+  const x0M = Math.min(p0.x, p1.x) * CM_TO_M;
+  const z0M = Math.min(p0.y, p1.y) * CM_TO_M;
+  const dimX = Math.max(0.05, Math.abs(p1.x - p0.x) * CM_TO_M);
+  const dimZ = Math.max(0.05, Math.abs(p1.y - p0.y) * CM_TO_M);
   const dimY = Math.max(0.05, el.altoCm * CM_TO_M);
 
-  const cx = (hab.x + el.x) * CM_TO_M + dimX / 2;
+  const cx = x0M + dimX / 2;
   const cy = yBaseM + el.alturaSueloCm * CM_TO_M + dimY / 2;
-  const cz = (hab.y + el.y) * CM_TO_M + dimZ / 2;
+  const cz = z0M + dimZ / 2;
 
   const baseColor = COLORES_ELEMENTO_3D[el.tipo] ?? '#cbd5e1';
   const mat = new THREE.MeshStandardMaterial({
@@ -510,12 +519,8 @@ function construirElemento3D(
       const pasoX = largoEnX ? dimX / numPeldanos : dimX;
       const pasoZ = largoEnX ? dimZ : dimZ / numPeldanos;
       const m = new THREE.Mesh(new THREE.BoxGeometry(pasoX, pH, pasoZ), mat);
-      const px = largoEnX
-        ? (hab.x + el.x) * CM_TO_M + pasoX * (i + 0.5)
-        : cx;
-      const pz = largoEnX
-        ? cz
-        : (hab.y + el.y) * CM_TO_M + pasoZ * (i + 0.5);
+      const px = largoEnX ? x0M + pasoX * (i + 0.5) : cx;
+      const pz = largoEnX ? cz : z0M + pasoZ * (i + 0.5);
       m.position.set(px, yBaseM + el.alturaSueloCm * CM_TO_M + pH / 2, pz);
       m.castShadow = true;
       m.receiveShadow = true;
@@ -577,6 +582,7 @@ function construirMueble3D(
   yBaseM: number,
   plantaId: string,
   seleccionado: boolean,
+  bloquearDibujoPlano = false,
 ): THREE.Group {
   const grp = new THREE.Group();
   grp.name = `mueble-${m.id}`;
@@ -1007,13 +1013,58 @@ function construirMueble3D(
     }
   }
 
-  return grp;
+  if (!bloquearDibujoPlano || !hab.geometriaDibujo) {
+    return grp;
+  }
+
+  // Con el dibujo bloqueado: envolver en outerGrp con escala horizontal (sx, 1, sy)
+  // manteniendo la altura vertical Y estrictamente 1:1 real.
+  const rad = ((m.rotacionGrados || 0) * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const cxLocal = m.xCm + m.anchoCm / 2;
+  const cyLocal = m.yCm + m.fondoCm / 2;
+  const hw = m.anchoCm / 2;
+  const hh = m.fondoCm / 2;
+  const cornersLocal = [
+    { x: -hw, y: -hh },
+    { x: hw, y: -hh },
+    { x: hw, y: hh },
+    { x: -hw, y: hh },
+  ];
+  let rMinX = Infinity;
+  let rMaxX = -Infinity;
+  let rMinY = Infinity;
+  let rMaxY = -Infinity;
+  for (const c of cornersLocal) {
+    const rx = cxLocal + c.x * cos - c.y * sin;
+    const ry = cyLocal + c.x * sin + c.y * cos;
+    if (rx < rMinX) rMinX = rx;
+    if (rx > rMaxX) rMaxX = rx;
+    if (ry < rMinY) rMinY = ry;
+    if (ry > rMaxY) rMaxY = ry;
+  }
+  const vMin = puntoLocalRealAPlantaVisual(hab, rMinX, rMinY, true);
+  const vMax = puntoLocalRealAPlantaVisual(hab, rMaxX, rMaxY, true);
+  const cxVis = ((vMin.x + vMax.x) / 2) * CM_TO_M;
+  const czVis = ((vMin.y + vMax.y) / 2) * CM_TO_M;
+  const sx = Math.max(0.05, Math.abs(vMax.x - vMin.x) / Math.max(1, rMaxX - rMinX));
+  const sy = Math.max(0.05, Math.abs(vMax.y - vMin.y) / Math.max(1, rMaxY - rMinY));
+
+  grp.position.set(0, 0, 0);
+  const outerGrp = new THREE.Group();
+  outerGrp.name = `mueble-${m.id}`;
+  outerGrp.position.set(cxVis, cyBase, czVis);
+  outerGrp.scale.set(sx, 1, sy);
+  outerGrp.add(grp);
+  return outerGrp;
 }
 
 function construirTechoYZonas3D(
   hab: Habitacion,
   yBaseM: number,
   modoTechos: ModoTechos3D,
+  bloquearDibujoPlano = false,
 ): THREE.Group | null {
   if (hab.esExterior || modoTechos === 'ocultos') return null;
 
@@ -1030,7 +1081,7 @@ function construirTechoYZonas3D(
     side: THREE.DoubleSide,
   });
 
-  const shape = crearShapeDesdePoligono2D(hab);
+  const shape = crearShapeDesdePoligono2D(hab, bloquearDibujoPlano);
   const geoTecho = new THREE.ExtrudeGeometry(shape, {
     depth: GROSOR_TECHO_M,
     bevelEnabled: false,
@@ -1046,8 +1097,15 @@ function construirTechoYZonas3D(
   for (const z of hab.zonasTecho) {
     const diffCm = hab.alturaTechoCm - z.alturaCm;
     if (Math.abs(diffCm) < 1) continue;
-    const zW = Math.max(0.05, z.anchoCm * CM_TO_M);
-    const zL = Math.max(0.05, z.largoCm * CM_TO_M);
+    const zp0 = puntoLocalRealAPlantaVisual(hab, z.x, z.y, bloquearDibujoPlano);
+    const zp1 = puntoLocalRealAPlantaVisual(
+      hab,
+      z.x + z.anchoCm,
+      z.y + z.largoCm,
+      bloquearDibujoPlano,
+    );
+    const zW = Math.max(0.05, Math.abs(zp1.x - zp0.x) * CM_TO_M);
+    const zL = Math.max(0.05, Math.abs(zp1.y - zp0.y) * CM_TO_M);
     const zH = Math.abs(diffCm) * CM_TO_M;
 
     const matZona = new THREE.MeshStandardMaterial({
@@ -1060,8 +1118,8 @@ function construirTechoYZonas3D(
     });
 
     const box = new THREE.Mesh(new THREE.BoxGeometry(zW, zH, zL), matZona);
-    const cx = (hab.x + z.x + z.anchoCm / 2) * CM_TO_M;
-    const cz = (hab.y + z.y + z.largoCm / 2) * CM_TO_M;
+    const cx = ((zp0.x + zp1.x) / 2) * CM_TO_M;
+    const cz = ((zp0.y + zp1.y) / 2) * CM_TO_M;
     const cy =
       diffCm > 0
         ? yBaseM + z.alturaCm * CM_TO_M + zH / 2
@@ -1081,14 +1139,15 @@ function construirHabitacion3D(
   yBaseM: number,
   opciones: OpcionesEscena3D,
   interactables: THREE.Object3D[],
+  bloquearDibujoPlano = false,
 ): THREE.Group {
   const habGroup = new THREE.Group();
   habGroup.name = `hab-${hab.id}`;
   const seleccionada = hab.id === opciones.habitacionSeleccionadaId;
-  const geom = getGeometriaHabitacion(hab);
+  const geom = getGeometriaVisualHabitacion(hab, bloquearDibujoPlano);
 
-  // 1. Suelo (THREE.Shape desde vértices reales — 4 en rectangular, 6 en L sin líneas internas)
-  const floorShape = crearShapeDesdePoligono2D(hab);
+  // 1. Suelo (THREE.Shape desde vértices visuales — 4 en rectangular, 6 en L sin líneas internas)
+  const floorShape = crearShapeDesdePoligono2D(hab, bloquearDibujoPlano);
   const floorGeo = new THREE.ExtrudeGeometry(floorShape, {
     depth: GROSOR_SUELO_M,
     bevelEnabled: false,
@@ -1146,22 +1205,41 @@ function construirHabitacion3D(
   // 2. Paredes perimetrales (4 en rectangular, 6 en L) con huecos perforados
   for (const seg of geom.segmentosPared) {
     const paredData = obtenerParedSegura(hab, seg.id);
-    const segsInterior = obtenerSegmentosParedInterior(hab, seg.id, planta.habitaciones);
+    const segsInterior = obtenerSegmentosParedInterior(
+      hab,
+      seg.id,
+      planta.habitaciones,
+      bloquearDibujoPlano,
+    );
     if (segsInterior.solidos.length === 0) continue;
 
-    const puertasPared = hab.puertas.filter((p) => p.pared === seg.id);
-    const ventanasPared = hab.ventanas.filter((v) => v.pared === seg.id);
+    const factorSeg = obtenerFactorEscalaSegmento(hab, seg.id, bloquearDibujoPlano);
+    const puertasParedReal = hab.puertas.filter((p) => p.pared === seg.id);
+    const ventanasParedReal = hab.ventanas.filter((v) => v.pared === seg.id);
+    const puertasPared = puertasParedReal.map((p) => ({
+      ...p,
+      posicionCm: p.posicionCm * factorSeg,
+      anchoCm: p.anchoCm * factorSeg,
+    }));
+    const ventanasPared = ventanasParedReal.map((v) => ({
+      ...v,
+      posicionCm: v.posicionCm * factorSeg,
+      anchoCm: v.anchoCm * factorSeg,
+    }));
 
     // En exteriores sin huecos altos, usamos altura de murete/peto (115 cm) para dejar pasar la luz solar
     let alturaCm = hab.alturaTechoCm;
     if (hab.esExterior) {
-      const maxTopPuerta = puertasPared.reduce((m, p) => Math.max(m, p.altoCm), 0);
-      const maxTopVentana = ventanasPared.reduce(
+      const maxTopPuerta = puertasParedReal.reduce((m, p) => Math.max(m, p.altoCm), 0);
+      const maxTopVentana = ventanasParedReal.reduce(
         (m, v) => Math.max(m, v.alturaSueloCm + v.altoCm),
         0,
       );
       const maxHueco = Math.max(maxTopPuerta, maxTopVentana);
-      alturaCm = maxHueco > 0 ? Math.min(hab.alturaTechoCm, Math.max(ALTURA_PETO_EXTERIOR_CM, maxHueco + 20)) : ALTURA_PETO_EXTERIOR_CM;
+      alturaCm =
+        maxHueco > 0
+          ? Math.min(hab.alturaTechoCm, Math.max(ALTURA_PETO_EXTERIOR_CM, maxHueco + 20))
+          : ALTURA_PETO_EXTERIOR_CM;
     }
     const alturaM = Math.max(0.2, alturaCm * CM_TO_M);
 
@@ -1193,7 +1271,7 @@ function construirHabitacion3D(
       }
     }
 
-    // Marcos, hojas y cristales de puertas y ventanas de esta pared
+    // Marcos, hojas y cristales de puertas y ventanas de esta pared (eje horizontal escalado, altura Y real 1:1)
     for (const v of ventanasPared) {
       wallGroup.add(construirVentana3D(v, alturaM));
     }
@@ -1201,11 +1279,18 @@ function construirHabitacion3D(
       wallGroup.add(construirPuerta3D(p, alturaM, opciones.puertasAbiertas));
     }
 
-    // Instalaciones eléctricas en pared (opcional)
+    // Instalaciones eléctricas en pared (opcional, posición/ancho horizontal escalados, altura Y real 1:1)
     if (opciones.mostrarInstalaciones) {
       const instsPared = hab.instalaciones.filter((i) => i.pared === seg.id);
       for (const inst of instsPared) {
-        wallGroup.add(construirInstalacionPared3D(inst));
+        const { anchoCm } = resolverTamanoInstalacion(inst);
+        wallGroup.add(
+          construirInstalacionPared3D({
+            ...inst,
+            posicionCm: inst.posicionCm * factorSeg,
+            anchoCm: anchoCm * factorSeg,
+          }),
+        );
       }
     }
 
@@ -1234,9 +1319,9 @@ function construirHabitacion3D(
     }
   }
 
-  // 4. Elementos arquitectónicos 3D a escala
+  // 4. Elementos arquitectónicos 3D (planta visual proporcional, altura Y real 1:1)
   for (const el of hab.elementosArquitectonicos) {
-    const elGrp = construirElemento3D(hab, el, yBaseM, planta.id);
+    const elGrp = construirElemento3D(hab, el, yBaseM, planta.id, bloquearDibujoPlano);
     habGroup.add(elGrp);
     elGrp.traverse((child) => {
       if (child instanceof THREE.Mesh && child.userData.habitacionId) {
@@ -1245,11 +1330,11 @@ function construirHabitacion3D(
     });
   }
 
-  // 4B. Muebles paramétricos 3D a escala (si mostrarMuebles está activo)
+  // 4B. Muebles paramétricos 3D (planta visual proporcional, altura Y real 1:1)
   if (opciones.mostrarMuebles) {
     for (const m of hab.muebles) {
       const selM = opciones.muebleSeleccionadoId === m.id;
-      const mGrp = construirMueble3D(hab, m, yBaseM, planta.id, selM);
+      const mGrp = construirMueble3D(hab, m, yBaseM, planta.id, selM, bloquearDibujoPlano);
       habGroup.add(mGrp);
       mGrp.traverse((child) => {
         if (child instanceof THREE.Mesh && child.userData.muebleId) {
@@ -1260,7 +1345,7 @@ function construirHabitacion3D(
   }
 
   // 5. Techos y dobles alturas (zonasTecho)
-  const techoGrp = construirTechoYZonas3D(hab, yBaseM, opciones.modoTechos);
+  const techoGrp = construirTechoYZonas3D(hab, yBaseM, opciones.modoTechos, bloquearDibujoPlano);
   if (techoGrp) {
     habGroup.add(techoGrp);
   }
@@ -1287,6 +1372,7 @@ export function construirEscenaCasa3D(
   const root = new THREE.Group();
   root.name = 'casa-3d-root';
   const interactables: THREE.Object3D[] = [];
+  const bloquearDibujoPlano = Boolean(proyecto.bloquearDibujoPlano);
   const elevacionesPorPlanta = calcularElevacionesPlantas3D(
     proyecto,
     opciones.alcance === 'casa' ? opciones.separacionPlantasM : 0,
@@ -1304,7 +1390,14 @@ export function construirEscenaCasa3D(
     plantaGroup.name = `planta-${planta.id}`;
 
     for (const hab of planta.habitaciones) {
-      const habGrp = construirHabitacion3D(hab, planta, yBaseM, opciones, interactables);
+      const habGrp = construirHabitacion3D(
+        hab,
+        planta,
+        yBaseM,
+        opciones,
+        interactables,
+        bloquearDibujoPlano,
+      );
       plantaGroup.add(habGrp);
     }
 

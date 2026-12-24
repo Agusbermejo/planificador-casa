@@ -113,11 +113,21 @@ export function generarId(prefijo: string): string {
   return `${prefijo}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-export function crearHabitacionNueva(planta: Planta, indice?: number): Habitacion {
+export function crearHabitacionNueva(
+  planta: Planta,
+  indice?: number,
+  bloquearDibujoPlano = false,
+): Habitacion {
   const n = indice ?? planta.habitaciones.length + 1;
-  // Ubicar a la derecha de las habitaciones existentes sin solapar
-  const maxX = planta.habitaciones.reduce((acc, h) => Math.max(acc, h.x + h.anchoCm), 0);
-  return {
+  // Ubicar a la derecha de las habitaciones existentes sin solapar (usando geometría visual si el dibujo está bloqueado)
+  const maxX = planta.habitaciones.reduce((acc, h) => {
+    const xRight =
+      bloquearDibujoPlano && h.geometriaDibujo
+        ? h.geometriaDibujo.x + h.geometriaDibujo.anchoCm
+        : h.x + h.anchoCm;
+    return Math.max(acc, xRight);
+  }, 0);
+  const nueva: Habitacion = {
     id: generarId(`${planta.id}-hab`),
     nombre: `Habitación ${n}`,
     tipo: 'otro',
@@ -146,6 +156,10 @@ export function crearHabitacionNueva(planta: Planta, indice?: number): Habitacio
     elementosArquitectonicos: [],
     muebles: [],
   };
+  if (bloquearDibujoPlano) {
+    nueva.geometriaDibujo = { x: maxX, y: 0, anchoCm: 300, largoCm: 300 };
+  }
+  return nueva;
 }
 
 export function crearProyectoDesdeCero(): ProyectoCasa {

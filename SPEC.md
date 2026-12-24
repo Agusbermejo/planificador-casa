@@ -37,10 +37,12 @@ Todos los elementos editables almacenan sus dimensiones y su posición en **cent
 
 - **Proyecto (nivel raíz):**
   - `orientacionNorteGrados` (`number` opcional, de `0` a `359`, por defecto `0`): ángulo del Norte real sobre la Planta 2D (`0°` = arriba, `90°` = derecha, `180°` = abajo, `270°` = izquierda). Permite rotar la brújula y traducir en la interfaz las 4 claves internas de pared (`norte`, `este`, `sur`, `oeste`) a su rumbo cardinal real en 8 direcciones (`Norte`, `Noreste`, `Este`, `Sureste`, `Sur`, `Suroeste`, `Oeste`, `Noroeste`) mediante `(anguloParedPantalla - orientacionNorteGrados + 360) % 360`, sin alterar nunca las claves internas del JSON.
+  - `bloquearDibujoPlano` (`boolean` opcional, por defecto `false`): activa el modo «Bloquear dibujo del plano» para editar medidas reales sin mover, separar ni solapar el esquema visual de la planta.
 - **Habitaciones:**
   - Nombre editable.
   - Ancho y largo totales (`anchoCm`, `largoCm`).
   - Forma opcional `forma`: `"rectangular" | "L"` (por defecto `"rectangular"` para retrocompatibilidad total). Cuando `forma === "L"`, incluye `recorte`: `{ esquina: "NO" | "NE" | "SO" | "SE", anchoCm: number, largoCm: number }`, generando un polígono continuo de 6 vértices y 6 paredes perimetrales ordenadas en sentido horario sin ninguna línea divisoria interna.
+  - Instantánea visual opcional `geometriaDibujo`: `{ x: number, y: number, anchoCm: number, largoCm: number, recorte?: { esquina, anchoCm, largoCm } }` (retrocompatible; se guarda automáticamente al activar `bloquearDibujoPlano` en cualquier habitación que aún no la tenga).
   - Indicador `esExterior` (`boolean`) para distinguir espacios exteriores (patio, terraza, etc.) de estancias interiores.
   - Campo opcional `grupoHabitacion` (`string`) mantenido por retrocompatibilidad con archivos JSON que agrupen subzonas.
   - Altura principal de techo individual por habitación.
@@ -199,3 +201,28 @@ La aplicación incorpora un módulo de cálculo automático de superficies en ti
   - Solicitud silenciosa de almacenamiento persistente (`navigator.storage?.persist?.()`).
   - Indicador discreto en la barra superior **«Sin conexión · Guardado local»**, aviso clicable cuando hay una actualización PWA disponible y recordatorio con fecha/hora de la última exportación junto a **«Exportar JSON»**.
 - **Privacidad antes de publicar:** `src/`, `public/`, `index.html` y `dist/` permanecen 100 % libres de datos privados, planos, rutas locales o IPs.
+
+---
+
+## 14. Modo «Bloquear dibujo del plano» (doble geometría real vs visual)
+
+- **Modelo retrocompatible en `casa.json`:**
+  - `bloquearDibujoPlano?: boolean` a nivel de proyecto (con interruptor visible en la barra de Planta 2D y en la sección *Dimensiones y forma* del Panel Editor).
+  - `geometriaDibujo?: { x, y, anchoCm, largoCm, recorte? }` en cada habitación.
+  - Al activar `bloquearDibujoPlano`, se guarda automáticamente en `geometriaDibujo` la instantánea actual de toda habitación que aún no la tenga.
+  - Con `bloquearDibujoPlano` activo, editar `anchoCm`, `largoCm` o `recorte` actualiza **solo** las medidas reales: nunca altera `geometriaDibujo` ni dispara el desplazamiento rígido en cadena de habitaciones vecinas (los controles *«Pegadas / Libre»* y *«Mover borde»* quedan deshabilitados con aviso).
+- **Doble geometría y mapeo proporcional inverso (`real <-> visual`):**
+  - `getGeometriaRealHabitacion(hab)` calcula siempre la geometría real `1:1` en `cm`.
+  - `getGeometriaVisualHabitacion(hab, bloquearDibujoPlano)` usa `geometriaDibujo` cuando el bloqueo está activo (y delega en la geometría real si no lo está).
+  - `realAVisualEnHabitacion(hab, xReal, yReal)` y su inversa exacta `visualARealEnHabitacion(hab, xVis, yVis)`:
+    - En habitaciones rectangulares: mapeo lineal exacto (`xVis = xReal * (anchoVis / anchoReal)`, `yVis = yReal * (largoVis / largoReal)`).
+    - En habitaciones en L (misma esquina de recorte): mapeo lineal **por tramos** usando como punto de corte la coordenada interior del recorte en X y en Y, preservando las proporciones de cada ala y evitando que ningún mueble cruce visualmente la esquina interior de la L si no la cruza en medidas reales.
+- **Reglas estrictas por vista:**
+  - **Alzado de Pared 2D (100 % escala real 1:1):** usa exclusivamente `getGeometriaRealHabitacion(hab)` y medidas reales en `cm` para pared, `alturaTechoCm`, `zonasTecho`, puertas, ventanas, instalaciones, elementos arquitectónicos y siluetas proyectadas de muebles.
+  - **Planta 2D (SVG):** dibuja polígonos, muros y *bounds* con `getGeometriaVisualHabitacion`, pero muestra siempre **medidas reales** en las etiquetas azules de cotas y en el rótulo de `m²`. Puertas, ventanas, arcos de barrido e instalaciones se proyectan multiplicando posición y ancho por `longitudVisualSegmento / longitudRealSegmento` (al arrastrar o redimensionar, las coordenadas del puntero se convierten de vuelta a `cm` reales). Muebles (rectangulares y sofás en L) se dibujan transformando los vértices reales de `getPoligonoMueble(mueble)` con `realAVisualEnHabitacion` (y al arrastrarlos se usa `visualARealEnHabitacion` para guardar `xCm`/`yCm` reales). Las cotas de paso libre, el detector de conflictos, Superficies y la calculadora de pintura se calculan siempre con **medidas reales**.
+  - **Vista 3D (Three.js):** en los ejes horizontales (planta X/Z) usa `getGeometriaVisualHabitacion` y el mapeo proporcional para huecos, puertas, ventanas, instalaciones, elementos y muebles (envueltos con escala horizontal `(sx, 1, sy)`). En el eje vertical (Y) usa siempre medidas reales `1:1` (`alturaTechoCm`, `zonasTecho`, `alturaSueloCm`, `altoCm` y `elevacionSueloCm`).
+- **Controles de apoyo:**
+  - Insignia discreta en Planta 2D cuando el bloqueo está activo: **«Dibujo bloqueado · Medidas reales»**.
+  - El modo **«Mover habitaciones»** (y los campos `Posición X/Y (dibujo)` del Editor) actualiza únicamente `geometriaDibujo.x` e `y` sin tocar medidas reales.
+  - Botón secundario **«Reajustar dibujo a medidas reales»** con confirmación previa y compatible con **Deshacer** (`Ctrl+Z`).
+

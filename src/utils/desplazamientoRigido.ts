@@ -1,5 +1,10 @@
-import { Habitacion } from '../types/casa';
-import { SegmentoPared, getGeometriaHabitacion, redondearCm } from './geometria';
+import { Habitacion, crearInstantaneaGeometriaDibujo } from '../types/casa';
+import {
+  SegmentoPared,
+  getGeometriaHabitacion,
+  getGeometriaVisualHabitacion,
+  redondearCm,
+} from './geometria';
 
 export type ModoRedimensionado = 'pegadas' | 'libre';
 export type AnclaHorizontal = 'derecho' | 'izquierdo';
@@ -433,11 +438,21 @@ export function calcularSnapMagneticoHabitacion(
   rawY: number,
   otrasHabitaciones: Habitacion[],
   toleranciaCm = 12,
+  bloquearDibujoPlano = false,
 ): ResultadoSnapHabitacion {
   const baseX = Math.round(rawX);
   const baseY = Math.round(rawY);
-  const habTentativa: Habitacion = { ...habArrastrada, x: baseX, y: baseY };
-  const segsA = getGeometriaHabitacion(habTentativa).segmentosPared;
+  const habTentativa: Habitacion = bloquearDibujoPlano
+    ? {
+        ...habArrastrada,
+        geometriaDibujo: {
+          ...(habArrastrada.geometriaDibujo ?? crearInstantaneaGeometriaDibujo(habArrastrada)),
+          x: baseX,
+          y: baseY,
+        },
+      }
+    : { ...habArrastrada, x: baseX, y: baseY };
+  const segsA = getGeometriaVisualHabitacion(habTentativa, bloquearDibujoPlano).segmentosPared;
 
   const vertsA = segsA.filter(esVertical);
   const horizA = segsA.filter(esHorizontal);
@@ -454,7 +469,7 @@ export function calcularSnapMagneticoHabitacion(
 
   for (const otra of otrasHabitaciones) {
     if (otra.id === habArrastrada.id) continue;
-    const segsB = getGeometriaHabitacion(otra).segmentosPared;
+    const segsB = getGeometriaVisualHabitacion(otra, bloquearDibujoPlano).segmentosPared;
 
     for (const sB of segsB) {
       if (esVertical(sB)) {

@@ -5,6 +5,7 @@ import {
   FormaHabitacion,
   Habitacion,
   IdPared,
+  RecorteHabitacionL,
   obtenerParedSegura,
 } from '../types/casa';
 
@@ -102,22 +103,27 @@ function crearSegmento(
   };
 }
 
-/**
- * Función geométrica centralizada: devuelve el polígono cerrado (4 o 6 vértices en sentido horario),
- * las 4 o 6 paredes perimetrales ordenadas con su convención única (posicionCm=0 en extremo izquierdo
- * mirando desde el interior), el área real de suelo y el centro visual interior para etiquetas.
- */
-export function getGeometriaHabitacion(hab: Habitacion): GeometriaHabitacion {
-  const x0 = hab.x;
-  const y0 = hab.y;
-  const W = Math.max(10, hab.anchoCm);
-  const H = Math.max(10, hab.largoCm);
+export interface CajaHabitacion {
+  x: number;
+  y: number;
+  anchoCm: number;
+  largoCm: number;
+  recorte?: RecorteHabitacionL;
+}
+
+function construirGeometriaDesdeCaja(
+  x0: number,
+  y0: number,
+  anchoCm: number,
+  largoCm: number,
+  recorte?: RecorteHabitacionL,
+): GeometriaHabitacion {
+  const W = Math.max(10, anchoCm);
+  const H = Math.max(10, largoCm);
   const x1 = x0 + W;
   const y1 = y0 + H;
 
-  const esL = hab.forma === 'L' && Boolean(hab.recorte);
-
-  if (!esL || !hab.recorte) {
+  if (!recorte) {
     const v0 = { x: x0, y: y0 };
     const v1 = { x: x1, y: y0 };
     const v2 = { x: x1, y: y1 };
@@ -136,9 +142,9 @@ export function getGeometriaHabitacion(hab: Habitacion): GeometriaHabitacion {
     };
   }
 
-  const rw = Math.max(10, Math.min(W - 10, hab.recorte.anchoCm));
-  const rl = Math.max(10, Math.min(H - 10, hab.recorte.largoCm));
-  const esq = hab.recorte.esquina;
+  const rw = Math.max(10, Math.min(W - 10, recorte.anchoCm));
+  const rl = Math.max(10, Math.min(H - 10, recorte.largoCm));
+  const esq = recorte.esquina;
   const areaSueloCm2 = W * H - rw * rl;
 
   let vertices: Punto2D[];
@@ -237,6 +243,215 @@ export function getGeometriaHabitacion(hab: Habitacion): GeometriaHabitacion {
   };
 }
 
+/**
+ * Geometría real (1:1 en cm) de la habitación, ignorando siempre `geometriaDibujo`.
+ * Única fuente válida para Alzado 2D, Superficies, Pintura, cotas, paso libre y conflictos.
+ */
+export function getGeometriaRealHabitacion(hab: Habitacion): GeometriaHabitacion {
+  return construirGeometriaDesdeCaja(
+    hab.x,
+    hab.y,
+    hab.anchoCm,
+    hab.largoCm,
+    hab.forma === 'L' ? hab.recorte : undefined,
+  );
+}
+
+/**
+ * Alias retrocompatible de `getGeometriaRealHabitacion`.
+ */
+export function getGeometriaHabitacion(hab: Habitacion): GeometriaHabitacion {
+  return getGeometriaRealHabitacion(hab);
+}
+
+/**
+ * Devuelve la caja visual (x, y, anchoCm, largoCm, recorte?) usada en Planta 2D y Vista 3D.
+ */
+export function obtenerCajaVisualHabitacion(
+  hab: Habitacion,
+  bloquearDibujoPlano = false,
+): CajaHabitacion {
+  if (bloquearDibujoPlano && hab.geometriaDibujo) {
+    const gd = hab.geometriaDibujo;
+    return {
+      x: gd.x,
+      y: gd.y,
+      anchoCm: Math.max(10, gd.anchoCm),
+      largoCm: Math.max(10, gd.largoCm),
+      ...(gd.recorte ? { recorte: gd.recorte } : {}),
+    };
+  }
+  return {
+    x: hab.x,
+    y: hab.y,
+    anchoCm: Math.max(10, hab.anchoCm),
+    largoCm: Math.max(10, hab.largoCm),
+    ...(hab.forma === 'L' && hab.recorte ? { recorte: hab.recorte } : {}),
+  };
+}
+
+/**
+ * Geometría visual de la habitación para Planta 2D y Vista 3D:
+ * usa `geometriaDibujo` cuando `bloquearDibujoPlano` está activo; en caso contrario usa la real.
+ */
+export function getGeometriaVisualHabitacion(
+  hab: Habitacion,
+  bloquearDibujoPlano = false,
+): GeometriaHabitacion {
+  if (!bloquearDibujoPlano || !hab.geometriaDibujo) {
+    return getGeometriaRealHabitacion(hab);
+  }
+  const gd = hab.geometriaDibujo;
+  return construirGeometriaDesdeCaja(gd.x, gd.y, gd.anchoCm, gd.largoCm, gd.recorte);
+}
+
+function obtenerCortesL(
+  anchoCm: number,
+  largoCm: number,
+  recorte: RecorteHabitacionL,
+): { cx: number; cy: number } {
+  const W = Math.max(10, anchoCm);
+  const H = Math.max(10, largoCm);
+  const rw = Math.max(10, Math.min(W - 10, recorte.anchoCm));
+  const rl = Math.max(10, Math.min(H - 10, recorte.largoCm));
+  switch (recorte.esquina) {
+    case 'NO':
+      return { cx: rw, cy: rl };
+    case 'NE':
+      return { cx: W - rw, cy: rl };
+    case 'SE':
+      return { cx: W - rw, cy: H - rl };
+    case 'SO':
+      return { cx: rw, cy: H - rl };
+  }
+}
+
+function mapearEje1D(
+  val: number,
+  lenFrom: number,
+  lenTo: number,
+  corteFrom?: number,
+  corteTo?: number,
+): number {
+  const lf = Math.max(1, lenFrom);
+  const lt = Math.max(1, lenTo);
+  if (
+    corteFrom !== undefined &&
+    corteTo !== undefined &&
+    corteFrom > 0 &&
+    corteFrom < lf &&
+    corteTo > 0 &&
+    corteTo < lt
+  ) {
+    if (val <= corteFrom) {
+      return val * (corteTo / corteFrom);
+    }
+    return corteTo + (val - corteFrom) * ((lt - corteTo) / (lf - corteFrom));
+  }
+  return val * (lt / lf);
+}
+
+/**
+ * Mapeo proporcional exacto de coordenadas locales reales (cm) a coordenadas locales visuales (cm):
+ * - Rectangular: lineal exacto `xVis = xReal * (Wvis / Wreal)`, `yVis = yReal * (Hvis / Hreal)`.
+ * - En L (misma esquina de recorte): lineal por tramos en X e Y usando la coordenada interior del recorte.
+ */
+export function realAVisualEnHabitacion(
+  hab: Habitacion,
+  xReal: number,
+  yReal: number,
+  bloquearDibujoPlano = true,
+): Punto2D {
+  if (!bloquearDibujoPlano || !hab.geometriaDibujo) {
+    return { x: xReal, y: yReal };
+  }
+  const wReal = Math.max(10, hab.anchoCm);
+  const hReal = Math.max(10, hab.largoCm);
+  const wVis = Math.max(10, hab.geometriaDibujo.anchoCm);
+  const hVis = Math.max(10, hab.geometriaDibujo.largoCm);
+
+  const recReal = hab.forma === 'L' ? hab.recorte : undefined;
+  const recVis = hab.geometriaDibujo.recorte;
+  if (recReal && recVis && recReal.esquina === recVis.esquina) {
+    const cReal = obtenerCortesL(wReal, hReal, recReal);
+    const cVis = obtenerCortesL(wVis, hVis, recVis);
+    return {
+      x: mapearEje1D(xReal, wReal, wVis, cReal.cx, cVis.cx),
+      y: mapearEje1D(yReal, hReal, hVis, cReal.cy, cVis.cy),
+    };
+  }
+
+  return {
+    x: mapearEje1D(xReal, wReal, wVis),
+    y: mapearEje1D(yReal, hReal, hVis),
+  };
+}
+
+/**
+ * Función inversa exacta de `realAVisualEnHabitacion`: convierte coordenadas locales visuales (cm)
+ * de vuelta a coordenadas locales reales (cm).
+ */
+export function visualARealEnHabitacion(
+  hab: Habitacion,
+  xVis: number,
+  yVis: number,
+  bloquearDibujoPlano = true,
+): Punto2D {
+  if (!bloquearDibujoPlano || !hab.geometriaDibujo) {
+    return { x: xVis, y: yVis };
+  }
+  const wReal = Math.max(10, hab.anchoCm);
+  const hReal = Math.max(10, hab.largoCm);
+  const wVis = Math.max(10, hab.geometriaDibujo.anchoCm);
+  const hVis = Math.max(10, hab.geometriaDibujo.largoCm);
+
+  const recReal = hab.forma === 'L' ? hab.recorte : undefined;
+  const recVis = hab.geometriaDibujo.recorte;
+  if (recReal && recVis && recReal.esquina === recVis.esquina) {
+    const cReal = obtenerCortesL(wReal, hReal, recReal);
+    const cVis = obtenerCortesL(wVis, hVis, recVis);
+    return {
+      x: mapearEje1D(xVis, wVis, wReal, cVis.cx, cReal.cx),
+      y: mapearEje1D(yVis, hVis, hReal, cVis.cy, cReal.cy),
+    };
+  }
+
+  return {
+    x: mapearEje1D(xVis, wVis, wReal),
+    y: mapearEje1D(yVis, hVis, hReal),
+  };
+}
+
+/**
+ * Convierte coordenadas locales reales de una habitación a coordenadas absolutas de la planta visual (SVG / 3D).
+ */
+export function puntoLocalRealAPlantaVisual(
+  hab: Habitacion,
+  xReal: number,
+  yReal: number,
+  bloquearDibujoPlano = false,
+): Punto2D {
+  const cajaVis = obtenerCajaVisualHabitacion(hab, bloquearDibujoPlano);
+  const localVis = realAVisualEnHabitacion(hab, xReal, yReal, bloquearDibujoPlano);
+  return {
+    x: cajaVis.x + localVis.x,
+    y: cajaVis.y + localVis.y,
+  };
+}
+
+/**
+ * Convierte coordenadas absolutas de la planta visual (SVG) a coordenadas locales reales (cm) de una habitación.
+ */
+export function puntoPlantaVisualALocalReal(
+  hab: Habitacion,
+  svgX: number,
+  svgY: number,
+  bloquearDibujoPlano = false,
+): Punto2D {
+  const cajaVis = obtenerCajaVisualHabitacion(hab, bloquearDibujoPlano);
+  return visualARealEnHabitacion(hab, svgX - cajaVis.x, svgY - cajaVis.y, bloquearDibujoPlano);
+}
+
 /** Test punto-en-polígono (ray casting) para detectar clics exactos sobre habitaciones rectangulares o en L. */
 export function puntoEnPoligono(px: number, py: number, vertices: Punto2D[]): boolean {
   let dentro = false;
@@ -252,13 +467,31 @@ export function puntoEnPoligono(px: number, py: number, vertices: Punto2D[]): bo
   return dentro;
 }
 
-export function obtenerSegmentoParedPorId(hab: Habitacion, idPared: IdPared): SegmentoPared {
-  const geom = getGeometriaHabitacion(hab);
+export function obtenerSegmentoParedPorId(
+  hab: Habitacion,
+  idPared: IdPared,
+  bloquearDibujoPlano = false,
+): SegmentoPared {
+  const geom = getGeometriaVisualHabitacion(hab, bloquearDibujoPlano);
   return geom.segmentosPared.find((s) => s.id === idPared) ?? geom.segmentosPared[0];
 }
 
+export function obtenerFactorEscalaSegmento(
+  hab: Habitacion,
+  idPared: IdPared,
+  bloquearDibujoPlano = false,
+): number {
+  if (!bloquearDibujoPlano || !hab.geometriaDibujo) return 1;
+  const segReal = getGeometriaRealHabitacion(hab).segmentosPared.find((s) => s.id === idPared);
+  const segVis = getGeometriaVisualHabitacion(hab, true).segmentosPared.find(
+    (s) => s.id === idPared,
+  );
+  if (!segReal || !segVis || segReal.longitudCm <= 0) return 1;
+  return segVis.longitudCm / segReal.longitudCm;
+}
+
 export function longitudParedCm(hab: Habitacion, idPared: IdPared): number {
-  return obtenerSegmentoParedPorId(hab, idPared).longitudCm;
+  return obtenerSegmentoParedPorId(hab, idPared, false).longitudCm;
 }
 
 /**
@@ -302,16 +535,22 @@ export function obtenerGeometriaHuecoEnSegmento(
   idPared: IdPared,
   pos: number,
   w: number,
+  bloquearDibujoPlano = false,
 ) {
-  const seg = obtenerSegmentoParedPorId(hab, idPared);
+  const seg = obtenerSegmentoParedPorId(hab, idPared, bloquearDibujoPlano);
+  const factorEscala = obtenerFactorEscalaSegmento(hab, idPared, bloquearDibujoPlano);
+  const posVis = pos * factorEscala;
+  const anchoVisualCm = w * factorEscala;
   return {
     seg,
-    x1: seg.x1 + seg.ux * pos,
-    y1: seg.y1 + seg.uy * pos,
-    x2: seg.x1 + seg.ux * (pos + w),
-    y2: seg.y1 + seg.uy * (pos + w),
+    x1: seg.x1 + seg.ux * posVis,
+    y1: seg.y1 + seg.uy * posVis,
+    x2: seg.x1 + seg.ux * (posVis + anchoVisualCm),
+    y2: seg.y1 + seg.uy * (posVis + anchoVisualCm),
     nx: seg.nx,
     ny: seg.ny,
+    anchoVisualCm,
+    factorEscala,
   };
 }
 
@@ -323,8 +562,9 @@ export function obtenerSegmentosParedInterior(
   hab: Habitacion,
   idPared: IdPared,
   habitacionesPlanta: Habitacion[],
+  bloquearDibujoPlano = false,
 ): GeometriaPared {
-  const seg = obtenerSegmentoParedPorId(hab, idPared);
+  const seg = obtenerSegmentoParedPorId(hab, idPared, bloquearDibujoPlano);
   const L = Math.max(0, seg.longitudCm);
   const pared = obtenerParedSegura(hab, seg.id);
 
@@ -346,7 +586,9 @@ export function obtenerSegmentosParedInterior(
     };
   }
 
-  const openLen = Math.min(L, Math.max(0, pared.tramoAbiertoCm ?? 0));
+  const factor = obtenerFactorEscalaSegmento(hab, idPared, bloquearDibujoPlano);
+  const openLenReal = Math.max(0, pared.tramoAbiertoCm ?? 0);
+  const openLen = Math.min(L, bloquearDibujoPlano ? openLenReal * factor : openLenReal);
   if (openLen <= 0) {
     return {
       longitudTotalCm: L,
@@ -370,7 +612,7 @@ export function obtenerSegmentosParedInterior(
 
   for (const otra of habitacionesPlanta) {
     if (otra.id === hab.id) continue;
-    const otraGeom = getGeometriaHabitacion(otra);
+    const otraGeom = getGeometriaVisualHabitacion(otra, bloquearDibujoPlano);
     for (const segOtra of otraGeom.segmentosPared) {
       // Mismos ejes y normales opuestas
       const dotNormal = seg.nx * segOtra.nx + seg.ny * segOtra.ny;
@@ -600,9 +842,11 @@ export function centroHuecoEnPlantaSvg(
   idPared: IdPared,
   posicionCm: number,
   anchoElementoCm: number,
+  bloquearDibujoPlano = false,
 ): Punto2D {
-  const seg = obtenerSegmentoParedPorId(hab, idPared);
-  return puntoEnSegmento(seg, posicionCm + anchoElementoCm / 2);
+  const seg = obtenerSegmentoParedPorId(hab, idPared, bloquearDibujoPlano);
+  const factor = obtenerFactorEscalaSegmento(hab, idPared, bloquearDibujoPlano);
+  return puntoEnSegmento(seg, (posicionCm + anchoElementoCm / 2) * factor);
 }
 
 export type ResultadoProyeccionPared =
@@ -620,7 +864,7 @@ export type ResultadoProyeccionPared =
 
 /**
  * Proyecta un punto SVG (en cm) con imán sobre las 4 o 6 paredes perimetrales de una habitación.
- * Respeta la convención interior desde la izquierda, acota entre 0 y (longitudPared - anchoElemento),
+ * Respeta la convención interior desde la izquierda, acota entre 0 y (longitudParedReal - anchoElemento),
  * redondea a 1 cm entero y bloquea paredes de tipo "abierta".
  */
 export function proyectarHuecoEnParedes(
@@ -629,10 +873,11 @@ export function proyectarHuecoEnParedes(
   svgY: number,
   anchoElementoCm: number,
   paredActual: IdPared,
+  bloquearDibujoPlano = false,
 ): ResultadoProyeccionPared {
-  const { segmentosPared } = getGeometriaHabitacion(hab);
+  const { segmentosPared } = getGeometriaVisualHabitacion(hab, bloquearDibujoPlano);
 
-  let mejorSeg = obtenerSegmentoParedPorId(hab, paredActual);
+  let mejorSeg = obtenerSegmentoParedPorId(hab, paredActual, bloquearDibujoPlano);
   let menorDist = Infinity;
   let distActual = Infinity;
 
@@ -655,7 +900,7 @@ export function proyectarHuecoEnParedes(
 
   // Histéresis suave en esquinas (8 cm) para evitar parpadeos al rozar vértices
   if (mejorSeg.id !== paredActual && distActual - menorDist <= 8) {
-    mejorSeg = obtenerSegmentoParedPorId(hab, paredActual);
+    mejorSeg = obtenerSegmentoParedPorId(hab, paredActual, bloquearDibujoPlano);
   }
 
   if (obtenerParedSegura(hab, mejorSeg.id).tipo === 'abierta') {
@@ -665,21 +910,23 @@ export function proyectarHuecoEnParedes(
     };
   }
 
-  const centroDesdeIzq = (svgX - mejorSeg.x1) * mejorSeg.ux + (svgY - mejorSeg.y1) * mejorSeg.uy;
-  const wallLen = mejorSeg.longitudCm;
-  const maxPos = Math.max(0, wallLen - anchoElementoCm);
+  const factor = obtenerFactorEscalaSegmento(hab, mejorSeg.id, bloquearDibujoPlano);
+  const centroVis = (svgX - mejorSeg.x1) * mejorSeg.ux + (svgY - mejorSeg.y1) * mejorSeg.uy;
+  const centroDesdeIzqReal = factor > 0 ? centroVis / factor : centroVis;
+  const wallLenReal = longitudParedCm(hab, mejorSeg.id);
+  const maxPos = Math.max(0, wallLenReal - anchoElementoCm);
   const posicionCm = Math.max(
     0,
-    Math.min(Math.round(maxPos), Math.round(centroDesdeIzq - anchoElementoCm / 2)),
+    Math.min(Math.round(maxPos), Math.round(centroDesdeIzqReal - anchoElementoCm / 2)),
   );
-  const distanciaDerechaCm = Math.max(0, Math.round(wallLen - posicionCm - anchoElementoCm));
+  const distanciaDerechaCm = Math.max(0, Math.round(wallLenReal - posicionCm - anchoElementoCm));
 
   return {
     bloqueadaPorAbierta: false,
     pared: mejorSeg.id,
     posicionCm,
     distanciaDerechaCm,
-    centroSvg: puntoEnSegmento(mejorSeg, posicionCm + anchoElementoCm / 2),
+    centroSvg: puntoEnSegmento(mejorSeg, (posicionCm + anchoElementoCm / 2) * factor),
   };
 }
 
@@ -760,21 +1007,24 @@ export function redimensionarHuecoEnPlanta2D(
   svgX: number,
   svgY: number,
   minW: number,
+  bloquearDibujoPlano = false,
 ): { posicionCm: number; anchoCm: number; distanciaDerechaCm: number } {
-  const seg = obtenerSegmentoParedPorId(hab, idPared);
-  const wallLen = Math.max(minW, Math.round(seg.longitudCm));
-  const t = (svgX - seg.x1) * seg.ux + (svgY - seg.y1) * seg.uy;
+  const segVis = obtenerSegmentoParedPorId(hab, idPared, bloquearDibujoPlano);
+  const factor = obtenerFactorEscalaSegmento(hab, idPared, bloquearDibujoPlano);
+  const wallLenReal = Math.max(minW, Math.round(longitudParedCm(hab, idPared)));
+  const tVis = (svgX - segVis.x1) * segVis.ux + (svgY - segVis.y1) * segVis.uy;
+  const t = factor > 0 ? tVis / factor : tVis;
 
   let nuevaPos = Math.round(posicionCm);
   let nuevoAncho = Math.round(anchoCm);
 
   if (extremo === 'derecha') {
-    const izqFijo = Math.max(0, Math.min(wallLen - minW, Math.round(posicionCm)));
-    const derNuevo = Math.max(izqFijo + minW, Math.min(wallLen, Math.round(t)));
+    const izqFijo = Math.max(0, Math.min(wallLenReal - minW, Math.round(posicionCm)));
+    const derNuevo = Math.max(izqFijo + minW, Math.min(wallLenReal, Math.round(t)));
     nuevaPos = izqFijo;
     nuevoAncho = Math.max(minW, derNuevo - izqFijo);
   } else {
-    const derFijo = Math.max(minW, Math.min(wallLen, Math.round(posicionCm + anchoCm)));
+    const derFijo = Math.max(minW, Math.min(wallLenReal, Math.round(posicionCm + anchoCm)));
     const izqNuevo = Math.max(0, Math.min(derFijo - minW, Math.round(t)));
     nuevaPos = izqNuevo;
     nuevoAncho = Math.max(minW, derFijo - izqNuevo);
@@ -783,7 +1033,7 @@ export function redimensionarHuecoEnPlanta2D(
   return {
     posicionCm: nuevaPos,
     anchoCm: nuevoAncho,
-    distanciaDerechaCm: Math.max(0, wallLen - nuevaPos - nuevoAncho),
+    distanciaDerechaCm: Math.max(0, wallLenReal - nuevaPos - nuevoAncho),
   };
 }
 
@@ -798,7 +1048,7 @@ export function calcularCoordsElementoEnSegmento(
   anchoElCm: number,
   fondoCm: number,
 ): { x: number; y: number } {
-  const seg = obtenerSegmentoParedPorId(hab, idPared);
+  const seg = obtenerSegmentoParedPorId(hab, idPared, false);
   const p1 = puntoEnSegmento(seg, posicionParedCm);
   const p2 = puntoEnSegmento(seg, posicionParedCm + anchoElCm);
   const p3 = { x: p2.x + seg.nx * fondoCm, y: p2.y + seg.ny * fondoCm };
@@ -815,7 +1065,7 @@ export function calcularCoordsElementoEnSegmento(
 
 export function elementoEsVerticalEnPlanta(hab: Habitacion, el: ElementoArquitectonico): boolean {
   if (el.anclaje !== 'pared' || !el.pared) return false;
-  const seg = obtenerSegmentoParedPorId(hab, el.pared);
+  const seg = obtenerSegmentoParedPorId(hab, el.pared, false);
   return Math.abs(seg.uy) > 0.5;
 }
 
@@ -830,13 +1080,15 @@ export function redimensionarElementoEnPlanta2D(
   svgX: number,
   svgY: number,
   minSize = 10,
+  bloquearDibujoPlano = false,
 ): Pick<ElementoArquitectonico, 'x' | 'y' | 'anchoCm' | 'fondoCm' | 'posicionParedCm'> {
   const esVerticalPared = elementoEsVerticalEnPlanta(hab, el);
   const wActual = esVerticalPared ? el.fondoCm : el.anchoCm;
   const hActual = esVerticalPared ? el.anchoCm : el.fondoCm;
 
-  const lx = Math.round(svgX - hab.x);
-  const ly = Math.round(svgY - hab.y);
+  const ptReal = puntoPlantaVisualALocalReal(hab, svgX, svgY, bloquearDibujoPlano);
+  const lx = Math.round(ptReal.x);
+  const ly = Math.round(ptReal.y);
   const maxW = Math.max(minSize, Math.round(hab.anchoCm));
   const maxH = Math.max(minSize, Math.round(hab.largoCm));
 
@@ -869,7 +1121,7 @@ export function redimensionarElementoEnPlanta2D(
 
   let posicionParedCm = el.posicionParedCm;
   if (el.anclaje === 'pared' && el.pared) {
-    const seg = obtenerSegmentoParedPorId(hab, el.pared);
+    const seg = obtenerSegmentoParedPorId(hab, el.pared, false);
     const gx0 = hab.x + x0;
     const gy0 = hab.y + y0;
     const gx1 = hab.x + x1;

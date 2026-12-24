@@ -26,7 +26,7 @@ import {
   EsquinaResize,
   RectAlzado,
   calcularCoordsElementoEnSegmento,
-  getGeometriaHabitacion,
+  getGeometriaRealHabitacion,
   obtenerPerfilTechoParedInterior,
   obtenerSegmentoParedPorId,
   obtenerSegmentosParedInterior,
@@ -533,7 +533,7 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
 
   const datos = useMemo(() => {
     if (!habitacion) return null;
-    const geomHab = getGeometriaHabitacion(habitacion);
+    const geomHab = getGeometriaRealHabitacion(habitacion);
     const segActivo = obtenerSegmentoParedPorId(habitacion, paredActiva);
     const wallLen = segActivo.longitudCm;
     const geom = obtenerSegmentosParedInterior(habitacion, segActivo.id, planta.habitaciones);

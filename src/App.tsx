@@ -8,6 +8,7 @@ import {
   ProyectoCasa,
   SolicitudFocoCampo,
   VistaActiva,
+  crearInstantaneaGeometriaDibujo,
   crearPaletaPinturasInicial,
   normalizarHexColor,
   normalizarProyectoCasa,
@@ -343,9 +344,76 @@ export default function App() {
     );
   };
 
+  const handleToggleBloquearDibujoPlano = () => {
+    if (!proyecto) return;
+    const activar = !Boolean(proyecto.bloquearDibujoPlano);
+    if (activar) {
+      const plantasConSnapshot = proyecto.plantas.map((p) => ({
+        ...p,
+        habitaciones: p.habitaciones.map((h) => ({
+          ...h,
+          geometriaDibujo: h.geometriaDibujo ?? crearInstantaneaGeometriaDibujo(h),
+        })),
+      }));
+      aplicarCambioProyecto(
+        {
+          ...proyecto,
+          bloquearDibujoPlano: true,
+          plantas: plantasConSnapshot,
+        },
+        'bloquear-dibujo',
+      );
+      mostrarToast('Dibujo del plano bloqueado · Editas solo medidas reales.');
+    } else {
+      aplicarCambioProyecto(
+        {
+          ...proyecto,
+          bloquearDibujoPlano: false,
+        },
+        'bloquear-dibujo',
+      );
+      mostrarToast('Dibujo del plano desbloqueado.');
+    }
+  };
+
+  const handleReajustarDibujoAMedidasReales = () => {
+    if (!proyecto) return;
+    if (
+      !window.confirm(
+        '¿Reajustar el dibujo del plano a las medidas reales actuales de todas las habitaciones? Podrás revertirlo con Deshacer.',
+      )
+    ) {
+      return;
+    }
+    const seguirBloqueado = Boolean(proyecto.bloquearDibujoPlano);
+    const plantasReajustadas = proyecto.plantas.map((p) => ({
+      ...p,
+      habitaciones: p.habitaciones.map((h) => {
+        const x = h.geometriaDibujo?.x ?? h.x;
+        const y = h.geometriaDibujo?.y ?? h.y;
+        const actualizada: Habitacion = { ...h, x, y };
+        if (seguirBloqueado) {
+          actualizada.geometriaDibujo = crearInstantaneaGeometriaDibujo(actualizada);
+        } else {
+          delete actualizada.geometriaDibujo;
+        }
+        return actualizada;
+      }),
+    }));
+    aplicarCambioProyecto({
+      ...proyecto,
+      plantas: plantasReajustadas,
+    });
+    mostrarToast('Dibujo reajustado a las medidas reales (reversible con Deshacer).');
+  };
+
   const handleAnadirHabitacion = () => {
     if (!proyecto || !plantaActiva) return;
-    const nueva = crearHabitacionNueva(plantaActiva);
+    const nueva = crearHabitacionNueva(
+      plantaActiva,
+      undefined,
+      Boolean(proyecto.bloquearDibujoPlano),
+    );
     aplicarCambioProyecto({
       ...proyecto,
       plantas: proyecto.plantas.map((p) =>
@@ -410,6 +478,7 @@ export default function App() {
   const mostrarPanelEditor =
     vistaActiva === 'planta2d' || vistaActiva === 'alzado' || vistaActiva === 'vista3d';
   const orientacionNorteGrados = normalizarGrados(proyecto.orientacionNorteGrados ?? 0);
+  const bloquearDibujoPlano = Boolean(proyecto.bloquearDibujoPlano);
   const paletaPinturas = proyecto.paletaPinturas ?? crearPaletaPinturasInicial();
   const hayCambiosSinRespaldar = Boolean(
     ultimoCambioIso && (!ultimaExportacionIso || ultimoCambioIso > ultimaExportacionIso),
@@ -467,6 +536,9 @@ export default function App() {
               onCambiarPared={setParedActiva}
               vistaActiva={vistaActiva}
               orientacionNorteGrados={orientacionNorteGrados}
+              bloquearDibujoPlano={bloquearDibujoPlano}
+              onToggleBloquearDibujoPlano={handleToggleBloquearDibujoPlano}
+              onReajustarDibujoAMedidasReales={handleReajustarDibujoAMedidasReales}
               elementoSeleccionado={elementoSeleccionado}
               onSeleccionarElemento={setElementoSeleccionado}
               focoCampo={focoCampo}
@@ -497,6 +569,9 @@ export default function App() {
                 onCambiarPared={setParedActiva}
                 vistaActiva={vistaActiva}
                 orientacionNorteGrados={orientacionNorteGrados}
+                bloquearDibujoPlano={bloquearDibujoPlano}
+                onToggleBloquearDibujoPlano={handleToggleBloquearDibujoPlano}
+                onReajustarDibujoAMedidasReales={handleReajustarDibujoAMedidasReales}
                 elementoSeleccionado={elementoSeleccionado}
                 onSeleccionarElemento={setElementoSeleccionado}
                 focoCampo={focoCampo}
@@ -524,6 +599,8 @@ export default function App() {
               onActualizarHabitacion={handleActualizarHabitacion}
               orientacionNorteGrados={orientacionNorteGrados}
               onCambiarOrientacion={handleCambiarOrientacion}
+              bloquearDibujoPlano={bloquearDibujoPlano}
+              onToggleBloquearDibujoPlano={handleToggleBloquearDibujoPlano}
               elementoSeleccionado={elementoSeleccionado}
               onSeleccionarElemento={setElementoSeleccionado}
               mostrarMuebles={mostrarMuebles}

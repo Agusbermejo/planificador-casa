@@ -14,7 +14,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { ElementoSeleccionado, Habitacion, Planta, ProyectoCasa } from '../types/casa';
-import { getGeometriaHabitacion } from '../utils/geometria';
+import { getGeometriaVisualHabitacion } from '../utils/geometria';
 import {
   Alcance3D,
   ElevacionPlanta3D,
@@ -149,7 +149,7 @@ export const Vista3DView: React.FC<Vista3DViewProps> = ({
       const controls = controlsRef.current;
       if (!cam || !controls) return;
 
-      const geom = getGeometriaHabitacion(hab);
+      const geom = getGeometriaVisualHabitacion(hab, Boolean(proyecto.bloquearDibujoPlano));
       const yBaseM =
         alcance === 'casa' ? (elevacionesRef.current.get(plantaActiva.id)?.yBaseM ?? 0) : 0;
       const cx = geom.centroEtiqueta.x / 100;
@@ -171,7 +171,7 @@ export const Vista3DView: React.FC<Vista3DViewProps> = ({
       controls.maxPolarAngle = Math.PI * 0.88;
       controls.update();
     },
-    [alcance, plantaActiva.id],
+    [alcance, plantaActiva.id, proyecto.bloquearDibujoPlano],
   );
 
   const handleEntrarHabitacion = () => {

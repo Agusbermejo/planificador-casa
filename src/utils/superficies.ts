@@ -8,7 +8,7 @@ import {
   obtenerColorZonaTecho,
   obtenerParedSegura,
 } from '../types/casa';
-import { calcularAreaBrutaParedCm2, getGeometriaHabitacion } from './geometria';
+import { calcularAreaBrutaParedCm2, getGeometriaRealHabitacion } from './geometria';
 
 export interface SuperficieHabitacion {
   habitacionId: string;
@@ -103,7 +103,7 @@ export function calcularSuperficieHabitacion(
   hab: Habitacion,
   habitacionesPlanta: Habitacion[],
 ): SuperficieHabitacion {
-  const geom = getGeometriaHabitacion(hab);
+  const geom = getGeometriaRealHabitacion(hab);
   const sueloCm2 = geom.areaSueloCm2;
   const techoHorizontalCm2 = hab.esExterior ? 0 : sueloCm2;
   const techoFrentesCm2 = calcularFrentesTechoCm2(hab);
@@ -375,7 +375,7 @@ export function calcularResumenPinturaProyecto(
     for (const hab of planta.habitaciones) {
       if (hab.esExterior && !incluirExteriores) continue;
 
-      const geom = getGeometriaHabitacion(hab);
+      const geom = getGeometriaRealHabitacion(hab);
 
       // 1. Paredes netas por segmento individual y su colorHex
       for (const seg of geom.segmentosPared) {

@@ -3,12 +3,14 @@ import {
   AlertTriangle,
   Armchair,
   Compass,
+  Lock,
   Magnet,
   Maximize2,
   Minus,
   Move,
   Plus,
   Ruler,
+  Unlock,
 } from 'lucide-react';
 import {
   CampoMedidaHabitacion,
@@ -25,6 +27,7 @@ import {
   SentidoApertura,
   TipoAperturaVentana,
   Ventana,
+  crearInstantaneaGeometriaDibujo,
   resolverAperturaPuerta,
   resolverAperturaVentana,
   resolverConfigSofaL,
@@ -33,8 +36,10 @@ import {
   EsquinaResize,
   centroHuecoEnPlantaSvg,
   elementoEsVerticalEnPlanta,
-  getGeometriaHabitacion,
+  getGeometriaRealHabitacion,
+  getGeometriaVisualHabitacion,
   longitudParedCm,
+  obtenerCajaVisualHabitacion,
   obtenerCampoMedidaParaSegmento,
   obtenerGeometriaHuecoEnSegmento,
   obtenerSegmentoParedPorId,
@@ -43,6 +48,8 @@ import {
   proyectarHuecoEnParedes,
   puntoEnPoligono,
   puntoEnSegmento,
+  puntoLocalRealAPlantaVisual,
+  puntoPlantaVisualALocalReal,
   redimensionarElementoEnPlanta2D,
   redimensionarHuecoEnPlanta2D,
   svgCmAPantallaContenedor,
@@ -53,6 +60,7 @@ import {
   calcularCotasPasoLibreMueble,
   calcularSnapMueble2D,
   detectarConflictosMueble,
+  getPoligonoMueble,
   getPoligonoMuebleLocal,
 } from '../utils/muebles';
 import { formatearM2 } from '../utils/superficies';
@@ -64,6 +72,8 @@ interface Planta2DViewProps {
   onActualizarHabitacion: (hab: Habitacion) => void;
   orientacionNorteGrados: number;
   onCambiarOrientacion: (grados: number) => void;
+  bloquearDibujoPlano: boolean;
+  onToggleBloquearDibujoPlano: () => void;
   elementoSeleccionado: ElementoSeleccionado | null;
   onSeleccionarElemento: (sel: ElementoSeleccionado | null) => void;
   mostrarMuebles: boolean;
@@ -141,7 +151,7 @@ interface DragHabitacionState {
   offsetY: number;
 }
 
-function calcularBoundsPlanta(habitaciones: Habitacion[]) {
+function calcularBoundsPlanta(habitaciones: Habitacion[], bloquearDibujoPlano: boolean) {
   if (habitaciones.length === 0) {
     return { minX: 0, minY: 0, maxX: 600, maxY: 500 };
   }
@@ -150,10 +160,11 @@ function calcularBoundsPlanta(habitaciones: Habitacion[]) {
   let maxX = -Infinity;
   let maxY = -Infinity;
   for (const h of habitaciones) {
-    minX = Math.min(minX, h.x);
-    minY = Math.min(minY, h.y);
-    maxX = Math.max(maxX, h.x + h.anchoCm);
-    maxY = Math.max(maxY, h.y + h.largoCm);
+    const caja = obtenerCajaVisualHabitacion(h, bloquearDibujoPlano);
+    minX = Math.min(minX, caja.x);
+    minY = Math.min(minY, caja.y);
+    maxX = Math.max(maxX, caja.x + caja.anchoCm);
+    maxY = Math.max(maxY, caja.y + caja.largoCm);
   }
   return { minX, minY, maxX, maxY };
 }
@@ -242,9 +253,16 @@ function renderApertura2D(
   esVentana: boolean,
   destacada: boolean,
   arrastrando: boolean,
+  bloquearDibujoPlano: boolean,
 ) {
-  const { x1, y1, x2, y2, nx, ny } = obtenerGeometriaHuecoEnSegmento(hab, pared, posicionCm, anchoCm);
-  const w = anchoCm;
+  const { x1, y1, x2, y2, nx, ny, anchoVisualCm } = obtenerGeometriaHuecoEnSegmento(
+    hab,
+    pared,
+    posicionCm,
+    anchoCm,
+    bloquearDibujoPlano,
+  );
+  const w = anchoVisualCm;
   const dirSign = config.sentidoApertura === 'exterior' ? -1 : 1;
 
   const pt = (t: number) => ({
@@ -386,22 +404,62 @@ function renderApertura2D(
   );
 }
 
-function renderPuertaVisual(hab: Habitacion, p: Puerta, destacada: boolean, arrastrando: boolean) {
+function renderPuertaVisual(
+  hab: Habitacion,
+  p: Puerta,
+  destacada: boolean,
+  arrastrando: boolean,
+  bloquearDibujoPlano: boolean,
+) {
   const ap = resolverAperturaPuerta(p);
-  return renderApertura2D(hab, p.pared, p.posicionCm, p.anchoCm, ap, false, destacada, arrastrando);
+  return renderApertura2D(
+    hab,
+    p.pared,
+    p.posicionCm,
+    p.anchoCm,
+    ap,
+    false,
+    destacada,
+    arrastrando,
+    bloquearDibujoPlano,
+  );
 }
 
-function renderVentanaVisual(hab: Habitacion, v: Ventana, destacada: boolean, arrastrando: boolean) {
+function renderVentanaVisual(
+  hab: Habitacion,
+  v: Ventana,
+  destacada: boolean,
+  arrastrando: boolean,
+  bloquearDibujoPlano: boolean,
+) {
   const ap = resolverAperturaVentana(v);
-  return renderApertura2D(hab, v.pared, v.posicionCm, v.anchoCm, ap, true, destacada, arrastrando);
+  return renderApertura2D(
+    hab,
+    v.pared,
+    v.posicionCm,
+    v.anchoCm,
+    ap,
+    true,
+    destacada,
+    arrastrando,
+    bloquearDibujoPlano,
+  );
 }
 
-function renderElemento2D(hab: Habitacion, el: ElementoArquitectonico) {
+function renderElemento2D(
+  hab: Habitacion,
+  el: ElementoArquitectonico,
+  bloquearDibujoPlano: boolean,
+) {
   const isVerticalWall = elementoEsVerticalEnPlanta(hab, el);
-  const w = isVerticalWall ? el.fondoCm : el.anchoCm;
-  const h = isVerticalWall ? el.anchoCm : el.fondoCm;
-  const gx = hab.x + el.x;
-  const gy = hab.y + el.y;
+  const wReal = isVerticalWall ? el.fondoCm : el.anchoCm;
+  const hReal = isVerticalWall ? el.anchoCm : el.fondoCm;
+  const p0 = puntoLocalRealAPlantaVisual(hab, el.x, el.y, bloquearDibujoPlano);
+  const p1 = puntoLocalRealAPlantaVisual(hab, el.x + wReal, el.y + hReal, bloquearDibujoPlano);
+  const gx = Math.min(p0.x, p1.x);
+  const gy = Math.min(p0.y, p1.y);
+  const w = Math.max(2, Math.abs(p1.x - p0.x));
+  const h = Math.max(2, Math.abs(p1.y - p0.y));
 
   if (el.tipo === 'escalera') {
     const numSteps = Math.max(6, Math.round(w / 22));
@@ -531,6 +589,7 @@ function renderMuebleVisual2D(
   m: Mueble,
   seleccionado: boolean,
   hayConflicto: boolean,
+  bloquearDibujoPlano: boolean,
 ) {
   const cx = hab.x + m.xCm + m.anchoCm / 2;
   const cy = hab.y + m.yCm + m.fondoCm / 2;
@@ -545,6 +604,401 @@ function renderMuebleVisual2D(
     : Math.min(m.anchoCm, m.fondoCm);
   const fontSize = Math.max(8, Math.min(11.5, minSide * 0.19));
   const label = m.nombre.length > 14 ? `${m.nombre.slice(0, 13)}…` : m.nombre;
+
+  // Cuando el dibujo está bloqueado, transformar los vértices reales de getPoligonoMueble(m)
+  // con realAVisualEnHabitacion (lineal o por tramos en L) manteniendo etiquetas sin deformar.
+  if (bloquearDibujoPlano && hab.geometriaDibujo) {
+    const rad = rot * (Math.PI / 180);
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const cxLocal = m.xCm + m.anchoCm / 2;
+    const cyLocal = m.yCm + m.fondoCm / 2;
+
+    const mapLocalMueble = (lx: number, ly: number) =>
+      puntoLocalRealAPlantaVisual(
+        hab,
+        cxLocal + lx * cos - ly * sin,
+        cyLocal + lx * sin + ly * cos,
+        true,
+      );
+
+    const rectPts = (x: number, y: number, w: number, h: number) =>
+      [
+        mapLocalMueble(x, y),
+        mapLocalMueble(x + w, y),
+        mapLocalMueble(x + w, y + h),
+        mapLocalMueble(x, y + h),
+      ]
+        .map((p) => `${p.x},${p.y}`)
+        .join(' ');
+
+    const vertsVis = getPoligonoMueble(m).map((v) =>
+      puntoLocalRealAPlantaVisual(hab, v.x, v.y, true),
+    );
+    const polyPtsVis = vertsVis.map((p) => `${p.x},${p.y}`).join(' ');
+
+    let minVX = Infinity;
+    let maxVX = -Infinity;
+    let minVY = Infinity;
+    let maxVY = -Infinity;
+    for (const p of vertsVis) {
+      if (p.x < minVX) minVX = p.x;
+      if (p.x > maxVX) maxVX = p.x;
+      if (p.y < minVY) minVY = p.y;
+      if (p.y > maxVY) maxVY = p.y;
+    }
+    const visMinSide = Math.max(12, Math.min(maxVX - minVX, maxVY - minVY));
+    const visFontSize = Math.max(7.5, Math.min(11.5, visMinSide * 0.19));
+
+    const drawLine = (
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+      lineStroke: string,
+      lineW: number,
+      dash?: string,
+      opacity?: number,
+    ) => {
+      const a = mapLocalMueble(x1, y1);
+      const b = mapLocalMueble(x2, y2);
+      return (
+        <line
+          x1={a.x}
+          y1={a.y}
+          x2={b.x}
+          y2={b.y}
+          stroke={lineStroke}
+          strokeWidth={lineW}
+          strokeDasharray={dash}
+          opacity={opacity}
+        />
+      );
+    };
+
+    let lxLabel = 0;
+    let lyLabel = m.categoria === 'cama' ? hh * 0.28 : 0.5;
+    if (cfgSofa.esL) {
+      const esIzq = cfgSofa.ladoBrazoL === 'izquierda';
+      const fp = cfgSofa.fondoBrazoPrincipalCm;
+      const as = cfgSofa.anchoBrazoSecundarioCm;
+      const backD = Math.min(22, fp * 0.24, as * 0.24);
+      lxLabel = esIzq ? (as - hw + hw) / 2 - hw * 0.08 : (hw - as - hw) / 2 + hw * 0.08;
+      lyLabel = -hh + backD + (fp - backD) / 2;
+    }
+    const pLabel = mapLocalMueble(lxLabel, lyLabel);
+
+    return (
+      <g>
+        <polygon
+          points={polyPtsVis}
+          fill={m.colorHex || (cfgSofa.esL ? '#7E8F9F' : '#C8A98A')}
+          fillOpacity={0.9}
+          stroke={stroke}
+          strokeWidth={strokeW}
+          strokeLinejoin="round"
+        />
+
+        {hayConflicto && (
+          <polygon
+            points={polyPtsVis}
+            fill="#fb7185"
+            fillOpacity={0.22}
+            stroke="#e11d48"
+            strokeWidth={2}
+            strokeDasharray="6 4"
+            strokeLinejoin="round"
+            pointerEvents="none"
+          />
+        )}
+
+        {cfgSofa.esL &&
+          (() => {
+            const fp = cfgSofa.fondoBrazoPrincipalCm;
+            const as = cfgSofa.anchoBrazoSecundarioCm;
+            const backD = Math.min(22, fp * 0.24, as * 0.24);
+            const armW = Math.min(18, fp * 0.2, as * 0.2);
+            const esIzq = cfgSofa.ladoBrazoL === 'izquierda';
+            const tramoLibrePpal = Math.max(0, m.anchoCm - as - armW);
+            const numCojPpal = tramoLibrePpal >= 120 ? 2 : 1;
+            const xInicioLibre = esIzq ? -hw + as : -hw + armW;
+            const saliente = Math.max(0, m.fondoCm - fp);
+
+            return (
+              <g pointerEvents="none">
+                <polygon
+                  points={rectPts(-hw + 2, -hh + 2, Math.max(4, m.anchoCm - 4), backD)}
+                  fill="#0f172a"
+                  fillOpacity={0.2}
+                  stroke="#475569"
+                  strokeWidth={1}
+                />
+                {cfgSofa.respaldoEnBrazoL ? (
+                  <>
+                    <polygon
+                      points={rectPts(
+                        esIzq ? -hw + 2 : hw - backD - 2,
+                        -hh + backD + 1,
+                        backD,
+                        Math.max(4, m.fondoCm - backD - 3),
+                      )}
+                      fill="#0f172a"
+                      fillOpacity={0.2}
+                      stroke="#475569"
+                      strokeWidth={1}
+                    />
+                    <polygon
+                      points={rectPts(
+                        esIzq ? hw - armW - 2 : -hw + 2,
+                        -hh + backD + 2,
+                        armW,
+                        Math.max(4, fp - backD - 4),
+                      )}
+                      fill="#0f172a"
+                      fillOpacity={0.14}
+                    />
+                    <polygon
+                      points={rectPts(
+                        esIzq ? -hw + backD + 2 : hw - as + 2,
+                        hh - armW - 2,
+                        Math.max(4, as - backD - 4),
+                        armW,
+                      )}
+                      fill="#0f172a"
+                      fillOpacity={0.14}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <polygon
+                      points={rectPts(
+                        esIzq ? hw - armW - 2 : -hw + 2,
+                        -hh + backD + 2,
+                        armW,
+                        Math.max(4, fp - backD - 4),
+                      )}
+                      fill="#0f172a"
+                      fillOpacity={0.14}
+                    />
+                    <polygon
+                      points={rectPts(
+                        esIzq ? -hw + 2 : hw - armW - 2,
+                        -hh + backD + 2,
+                        armW,
+                        Math.max(4, fp - backD - 4),
+                      )}
+                      fill="#0f172a"
+                      fillOpacity={0.14}
+                    />
+                  </>
+                )}
+                {drawLine(
+                  esIzq ? -hw + as : hw - as,
+                  -hh + backD + 2,
+                  esIzq ? -hw + as : hw - as,
+                  -hh + fp - 2,
+                  '#334155',
+                  1,
+                  undefined,
+                  0.45,
+                )}
+                {numCojPpal > 1 &&
+                  drawLine(
+                    xInicioLibre + tramoLibrePpal / 2,
+                    -hh + backD + 2,
+                    xInicioLibre + tramoLibrePpal / 2,
+                    -hh + fp - 2,
+                    '#334155',
+                    1,
+                    undefined,
+                    0.4,
+                  )}
+                {drawLine(
+                  esIzq ? -hw + (cfgSofa.respaldoEnBrazoL ? backD + 2 : 3) : hw - as + 2,
+                  -hh + fp,
+                  esIzq ? -hw + as - 2 : hw - (cfgSofa.respaldoEnBrazoL ? backD + 2 : 3),
+                  -hh + fp,
+                  '#334155',
+                  1,
+                  cfgSofa.respaldoEnBrazoL ? undefined : '4 3',
+                  0.45,
+                )}
+                {cfgSofa.respaldoEnBrazoL &&
+                  saliente >= 110 &&
+                  drawLine(
+                    esIzq ? -hw + backD + 2 : hw - as + 2,
+                    -hh + fp + (saliente - armW) / 2,
+                    esIzq ? -hw + as - 2 : hw - backD - 2,
+                    -hh + fp + (saliente - armW) / 2,
+                    '#334155',
+                    1,
+                    undefined,
+                    0.4,
+                  )}
+              </g>
+            );
+          })()}
+
+        {!cfgSofa.esL && m.categoria === 'cama' && (
+          <g pointerEvents="none">
+            <polygon
+              points={rectPts(-hw, -hh, m.anchoCm, Math.min(14, m.fondoCm * 0.08))}
+              fill="#64748b"
+              fillOpacity={0.55}
+            />
+            {m.anchoCm >= 115 ? (
+              <>
+                <polygon
+                  points={rectPts(
+                    -hw + m.anchoCm * 0.08,
+                    -hh + Math.min(18, m.fondoCm * 0.11),
+                    m.anchoCm * 0.38,
+                    Math.min(34, m.fondoCm * 0.18),
+                  )}
+                  fill="#ffffff"
+                  fillOpacity={0.92}
+                  stroke="#94a3b8"
+                  strokeWidth={1}
+                />
+                <polygon
+                  points={rectPts(
+                    m.anchoCm * 0.04,
+                    -hh + Math.min(18, m.fondoCm * 0.11),
+                    m.anchoCm * 0.38,
+                    Math.min(34, m.fondoCm * 0.18),
+                  )}
+                  fill="#ffffff"
+                  fillOpacity={0.92}
+                  stroke="#94a3b8"
+                  strokeWidth={1}
+                />
+              </>
+            ) : (
+              <polygon
+                points={rectPts(
+                  -hw + m.anchoCm * 0.14,
+                  -hh + Math.min(18, m.fondoCm * 0.11),
+                  m.anchoCm * 0.72,
+                  Math.min(32, m.fondoCm * 0.18),
+                )}
+                fill="#ffffff"
+                fillOpacity={0.92}
+                stroke="#94a3b8"
+                strokeWidth={1}
+              />
+            )}
+            {drawLine(
+              -hw + 4,
+              -hh + m.fondoCm * 0.38,
+              hw - 4,
+              -hh + m.fondoCm * 0.38,
+              '#64748b',
+              1.2,
+              '4 3',
+              0.7,
+            )}
+          </g>
+        )}
+
+        {!cfgSofa.esL && m.categoria === 'sofa' && (
+          <g pointerEvents="none">
+            <polygon
+              points={rectPts(-hw + 2, -hh + 2, m.anchoCm - 4, Math.min(22, m.fondoCm * 0.25))}
+              fill="#0f172a"
+              fillOpacity={0.18}
+              stroke="#475569"
+              strokeWidth={1}
+            />
+            <polygon
+              points={rectPts(-hw + 2, -hh + 2, Math.min(18, m.anchoCm * 0.1), m.fondoCm - 4)}
+              fill="#0f172a"
+              fillOpacity={0.14}
+            />
+            <polygon
+              points={rectPts(
+                hw - Math.min(18, m.anchoCm * 0.1) - 2,
+                -hh + 2,
+                Math.min(18, m.anchoCm * 0.1),
+                m.fondoCm - 4,
+              )}
+              fill="#0f172a"
+              fillOpacity={0.14}
+            />
+            {m.anchoCm >= 140 &&
+              drawLine(0, -hh + Math.min(24, m.fondoCm * 0.26), 0, hh - 2, '#334155', 1, undefined, 0.45)}
+          </g>
+        )}
+
+        {(m.categoria === 'comoda' ||
+          m.categoria === 'armario' ||
+          m.categoria === 'mesilla' ||
+          m.categoria === 'mueble_tv' ||
+          m.categoria === 'electrodomestico') && (
+          <g pointerEvents="none">
+            {drawLine(-hw + 4, hh - 5, hw - 4, hh - 5, '#1e293b', 1.6, undefined, 0.65)}
+            <polyline
+              points={[mapLocalMueble(-5, hh - 1), mapLocalMueble(0, hh + 4), mapLocalMueble(5, hh - 1)]
+                .map((p) => `${p.x},${p.y}`)
+                .join(' ')}
+              fill="none"
+              stroke="#334155"
+              strokeWidth={1.4}
+              opacity={0.75}
+            />
+          </g>
+        )}
+
+        {m.categoria === 'estanteria' && (
+          <g pointerEvents="none">
+            {drawLine(-hw + 4, hh - 4, hw - 4, hh - 4, '#334155', 1.5, undefined, 0.7)}
+            {drawLine(-hw + 5, 0, hw - 5, 0, '#334155', 1, '4 4', 0.45)}
+          </g>
+        )}
+
+        {m.categoria === 'silla' && (
+          <g pointerEvents="none">
+            <polygon
+              points={rectPts(-hw + 3, -hh + 2, m.anchoCm - 6, Math.max(6, m.fondoCm * 0.2))}
+              fill="#1e293b"
+              fillOpacity={0.28}
+            />
+          </g>
+        )}
+
+        {(m.categoria === 'mesa' || m.categoria === 'escritorio') && (
+          <g pointerEvents="none">
+            <polygon
+              points={rectPts(
+                -hw + 5,
+                -hh + 5,
+                Math.max(4, m.anchoCm - 10),
+                Math.max(4, m.fondoCm - 10),
+              )}
+              fill="none"
+              stroke="#334155"
+              strokeWidth={0.9}
+              opacity={0.35}
+            />
+            {m.categoria === 'escritorio' &&
+              drawLine(-hw * 0.4, hh - 4, hw * 0.4, hh - 4, '#0f172a', 1.8, undefined, 0.5)}
+          </g>
+        )}
+
+        <text
+          x={pLabel.x}
+          y={pLabel.y}
+          textAnchor="middle"
+          dominantBaseline="middle"
+          fontSize={visFontSize}
+          fontWeight={700}
+          fill={hayConflicto ? '#9f1239' : '#0f172a'}
+          pointerEvents="none"
+        >
+          {label}
+        </text>
+      </g>
+    );
+  }
 
   // Renderizado dedicado como polígono continuo de 6 vértices para Sofá en L
   // (el hueco interior queda 100 % libre para colocar y seleccionar una mesa de centro)
@@ -986,6 +1440,8 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
   onActualizarHabitacion,
   orientacionNorteGrados,
   onCambiarOrientacion,
+  bloquearDibujoPlano,
+  onToggleBloquearDibujoPlano,
   elementoSeleccionado,
   onSeleccionarElemento,
   mostrarMuebles,
@@ -1017,7 +1473,10 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     setGradosInput(String(orientacionNorteGrados));
   }, [orientacionNorteGrados]);
 
-  const bounds = useMemo(() => calcularBoundsPlanta(planta.habitaciones), [planta.habitaciones]);
+  const bounds = useMemo(
+    () => calcularBoundsPlanta(planta.habitaciones, bloquearDibujoPlano),
+    [planta.habitaciones, bloquearDibujoPlano],
+  );
 
   const calcularViewBoxInicial = useCallback((): ViewBoxState => {
     const pad = 110;
@@ -1091,7 +1550,13 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
 
     const wallLen = longitudParedCm(habitacionSeleccionada, pared);
     const der = Math.max(0, Math.round(wallLen - posicionCm - anchoCm));
-    const centro = centroHuecoEnPlantaSvg(habitacionSeleccionada, pared, posicionCm, anchoCm);
+    const centro = centroHuecoEnPlantaSvg(
+      habitacionSeleccionada,
+      pared,
+      posicionCm,
+      anchoCm,
+      bloquearDibujoPlano,
+    );
     actualizarTooltipDesdeSvg(centro.x, centro.y, {
       modo: 'mover',
       izqCm: Math.round(posicionCm),
@@ -1116,6 +1581,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       pt.y,
       drag.anchoCm,
       drag.paredActual,
+      bloquearDibujoPlano,
     );
 
     if (proy.bloqueadaPorAbierta) {
@@ -1131,6 +1597,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
           actual.pared,
           actual.posicionCm,
           actual.anchoCm,
+          bloquearDibujoPlano,
         );
         actualizarTooltipDesdeSvg(centro.x, centro.y, {
           modo: 'mover',
@@ -1218,7 +1685,13 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     setArrastrandoHuecoId(id);
 
     const wallLen = longitudParedCm(habitacionSeleccionada, pared);
-    const centro = centroHuecoEnPlantaSvg(habitacionSeleccionada, pared, posInicial, anchoInicial);
+    const centro = centroHuecoEnPlantaSvg(
+      habitacionSeleccionada,
+      pared,
+      posInicial,
+      anchoInicial,
+      bloquearDibujoPlano,
+    );
     actualizarTooltipDesdeSvg(centro.x, centro.y, {
       modo: 'redimensionar_hueco',
       anchoCm: Math.round(anchoInicial),
@@ -1245,6 +1718,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       pt.x,
       pt.y,
       rs.minW,
+      bloquearDibujoPlano,
     );
 
     if (rs.tipo === 'puerta') {
@@ -1268,6 +1742,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       rs.pared,
       res.posicionCm,
       res.anchoCm,
+      bloquearDibujoPlano,
     );
     actualizarTooltipDesdeSvg(centro.x, centro.y, {
       modo: 'redimensionar_hueco',
@@ -1313,15 +1788,17 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
 
     const isV = elementoEsVerticalEnPlanta(habitacionSeleccionada, el);
     const w = isV ? el.fondoCm : el.anchoCm;
-    actualizarTooltipDesdeSvg(
-      habitacionSeleccionada.x + el.x + w / 2,
-      habitacionSeleccionada.y + el.y,
-      {
-        modo: 'redimensionar_elem',
-        anchoCm: Math.round(el.anchoCm),
-        altoOFondoCm: Math.round(el.fondoCm),
-      },
+    const tipVis = puntoLocalRealAPlantaVisual(
+      habitacionSeleccionada,
+      el.x + w / 2,
+      el.y,
+      bloquearDibujoPlano,
     );
+    actualizarTooltipDesdeSvg(tipVis.x, tipVis.y, {
+      modo: 'redimensionar_elem',
+      anchoCm: Math.round(el.anchoCm),
+      altoOFondoCm: Math.round(el.fondoCm),
+    });
   };
 
   const handleResizeElemMove = (e: React.PointerEvent<SVGGElement>) => {
@@ -1338,6 +1815,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       pt.x,
       pt.y,
       10,
+      bloquearDibujoPlano,
     );
 
     onActualizarHabitacion({
@@ -1349,15 +1827,17 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
 
     const isV = elementoEsVerticalEnPlanta(habitacionSeleccionada, rs.elInicial);
     const w = isV ? res.fondoCm : res.anchoCm;
-    actualizarTooltipDesdeSvg(
-      habitacionSeleccionada.x + res.x + w / 2,
-      habitacionSeleccionada.y + res.y,
-      {
-        modo: 'redimensionar_elem',
-        anchoCm: res.anchoCm,
-        altoOFondoCm: res.fondoCm,
-      },
+    const tipVis = puntoLocalRealAPlantaVisual(
+      habitacionSeleccionada,
+      res.x + w / 2,
+      res.y,
+      bloquearDibujoPlano,
     );
+    actualizarTooltipDesdeSvg(tipVis.x, tipVis.y, {
+      modo: 'redimensionar_elem',
+      anchoCm: res.anchoCm,
+      altoOFondoCm: res.fondoCm,
+    });
   };
 
   const handleResizeElemUp = (e: React.PointerEvent<SVGGElement>) => {
@@ -1391,18 +1871,25 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     onSeleccionarElemento({ habitacionId: hab.id, tipo: 'mueble', id: m.id });
     onInicioInteraccion?.();
 
+    const ptReal = puntoPlantaVisualALocalReal(hab, pt.x, pt.y, bloquearDibujoPlano);
     dragMuebleRef.current = {
       habId: hab.id,
       muebleId: m.id,
       pointerId: e.pointerId,
-      grabOffsetX: pt.x - (hab.x + m.xCm),
-      grabOffsetY: pt.y - (hab.y + m.yCm),
+      grabOffsetX: ptReal.x - m.xCm,
+      grabOffsetY: ptReal.y - m.yCm,
     };
     setArrastrandoMuebleId(m.id);
     setGuiasSnap({ x: null, y: null });
 
     const conf = detectarConflictosMueble(hab, m);
-    actualizarTooltipDesdeSvg(hab.x + m.xCm + m.anchoCm / 2, hab.y + m.yCm, {
+    const tipVis = puntoLocalRealAPlantaVisual(
+      hab,
+      m.xCm + m.anchoCm / 2,
+      m.yCm,
+      bloquearDibujoPlano,
+    );
+    actualizarTooltipDesdeSvg(tipVis.x, tipVis.y, {
       modo: 'mover_mueble',
       nombreHab: m.nombre,
       anchoCm: m.anchoCm,
@@ -1426,10 +1913,26 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
     if (!pt) return;
 
-    const rawXCm = pt.x - hab.x - drag.grabOffsetX;
-    const rawYCm = pt.y - hab.y - drag.grabOffsetY;
+    const ptReal = puntoPlantaVisualALocalReal(hab, pt.x, pt.y, bloquearDibujoPlano);
+    const rawXCm = ptReal.x - drag.grabOffsetX;
+    const rawYCm = ptReal.y - drag.grabOffsetY;
     const snap = calcularSnapMueble2D(hab, mueble, rawXCm, rawYCm, 8);
-    setGuiasSnap({ x: snap.guiaX, y: snap.guiaY });
+
+    const guiaXVis: GuiaSnap | null = snap.guiaX
+      ? {
+          coord: puntoLocalRealAPlantaVisual(hab, snap.guiaX.coord - hab.x, 0, bloquearDibujoPlano).x,
+          inicio: puntoLocalRealAPlantaVisual(hab, 0, snap.guiaX.inicio - hab.y, bloquearDibujoPlano).y,
+          fin: puntoLocalRealAPlantaVisual(hab, 0, snap.guiaX.fin - hab.y, bloquearDibujoPlano).y,
+        }
+      : null;
+    const guiaYVis: GuiaSnap | null = snap.guiaY
+      ? {
+          coord: puntoLocalRealAPlantaVisual(hab, 0, snap.guiaY.coord - hab.y, bloquearDibujoPlano).y,
+          inicio: puntoLocalRealAPlantaVisual(hab, snap.guiaY.inicio - hab.x, 0, bloquearDibujoPlano).x,
+          fin: puntoLocalRealAPlantaVisual(hab, snap.guiaY.fin - hab.x, 0, bloquearDibujoPlano).x,
+        }
+      : null;
+    setGuiasSnap({ x: guiaXVis, y: guiaYVis });
 
     const actualizado: Mueble = { ...mueble, xCm: snap.xCm, yCm: snap.yCm };
     const habActualizada: Habitacion = {
@@ -1439,20 +1942,22 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     onActualizarHabitacion(habActualizada);
 
     const conf = detectarConflictosMueble(habActualizada, actualizado);
-    actualizarTooltipDesdeSvg(
-      hab.x + actualizado.xCm + actualizado.anchoCm / 2,
-      hab.y + actualizado.yCm,
-      {
-        modo: 'mover_mueble',
-        nombreHab: actualizado.nombre,
-        anchoCm: actualizado.anchoCm,
-        altoOFondoCm: actualizado.fondoCm,
-        xCm: actualizado.xCm,
-        yCm: actualizado.yCm,
-        snapped: snap.snappedX || snap.snappedY,
-        avisoConflicto: conf.mensajes[0],
-      },
+    const tipVis = puntoLocalRealAPlantaVisual(
+      hab,
+      actualizado.xCm + actualizado.anchoCm / 2,
+      actualizado.yCm,
+      bloquearDibujoPlano,
     );
+    actualizarTooltipDesdeSvg(tipVis.x, tipVis.y, {
+      modo: 'mover_mueble',
+      nombreHab: actualizado.nombre,
+      anchoCm: actualizado.anchoCm,
+      altoOFondoCm: actualizado.fondoCm,
+      xCm: actualizado.xCm,
+      yCm: actualizado.yCm,
+      snapped: snap.snappedX || snap.snappedY,
+      avisoConflicto: conf.mensajes[0],
+    });
   };
 
   const handleMueblePointerUp = (e: React.PointerEvent<SVGGElement>) => {
@@ -1487,14 +1992,14 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       if (!pt) return null;
       for (let i = planta.habitaciones.length - 1; i >= 0; i--) {
         const h = planta.habitaciones[i];
-        const geom = getGeometriaHabitacion(h);
+        const geom = getGeometriaVisualHabitacion(h, bloquearDibujoPlano);
         if (puntoEnPoligono(pt.x, pt.y, geom.vertices)) {
           return h.id;
         }
       }
       return null;
     },
-    [planta.habitaciones],
+    [planta.habitaciones, bloquearDibujoPlano],
   );
 
   const zoomFactor = useCallback((factor: number, clientX?: number, clientY?: number) => {
@@ -1582,20 +2087,21 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
         onSeleccionarHabitacion(hab.id);
         onSeleccionarElemento(null);
         onInicioInteraccion?.();
+        const cajaVis = obtenerCajaVisualHabitacion(hab, bloquearDibujoPlano);
         dragHabRef.current = {
           habId: hab.id,
           pointerId: e.pointerId,
           habInicial: hab,
-          offsetX: pt.x - hab.x,
-          offsetY: pt.y - hab.y,
+          offsetX: pt.x - cajaVis.x,
+          offsetY: pt.y - cajaVis.y,
         };
         setArrastrandoHabId(hab.id);
         setGuiasSnap({ x: null, y: null });
-        const geom = getGeometriaHabitacion(hab);
-        actualizarTooltipDesdeSvg(geom.centroEtiqueta.x, hab.y, {
+        const geom = getGeometriaVisualHabitacion(hab, bloquearDibujoPlano);
+        actualizarTooltipDesdeSvg(geom.centroEtiqueta.x, cajaVis.y, {
           modo: 'mover_habitacion',
-          xCm: Math.round(hab.x),
-          yCm: Math.round(hab.y),
+          xCm: Math.round(cajaVis.x),
+          yCm: Math.round(cajaVis.y),
           snapped: false,
           nombreHab: hab.nombre,
         });
@@ -1631,14 +2137,25 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
         rawY,
         planta.habitaciones,
         12,
+        bloquearDibujoPlano,
       );
 
       setGuiasSnap({ x: snap.guiaX, y: snap.guiaY });
-      const movida: Habitacion = { ...habActual, x: snap.x, y: snap.y };
+      const movida: Habitacion = bloquearDibujoPlano
+        ? {
+            ...habActual,
+            geometriaDibujo: {
+              ...(habActual.geometriaDibujo ?? crearInstantaneaGeometriaDibujo(habActual)),
+              x: snap.x,
+              y: snap.y,
+            },
+          }
+        : { ...habActual, x: snap.x, y: snap.y };
       onActualizarHabitacion(movida);
 
-      const geom = getGeometriaHabitacion(movida);
-      actualizarTooltipDesdeSvg(geom.centroEtiqueta.x, movida.y, {
+      const geom = getGeometriaVisualHabitacion(movida, bloquearDibujoPlano);
+      const cajaVis = obtenerCajaVisualHabitacion(movida, bloquearDibujoPlano);
+      actualizarTooltipDesdeSvg(geom.centroEtiqueta.x, cajaVis.y, {
         modo: 'mover_habitacion',
         xCm: snap.x,
         yCm: snap.y,
@@ -1846,6 +2363,36 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
           <span>Mostrar muebles</span>
         </button>
 
+        <button
+          type="button"
+          onClick={onToggleBloquearDibujoPlano}
+          aria-pressed={bloquearDibujoPlano}
+          title={
+            bloquearDibujoPlano
+              ? 'Desbloquear dibujo del plano (las medidas volverán a redibujar la planta)'
+              : 'Bloquear dibujo del plano para corregir medidas reales sin mover ni solapar habitaciones'
+          }
+          className={`pointer-events-auto inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold shadow-sm backdrop-blur transition ${
+            bloquearDibujoPlano
+              ? 'border-indigo-400 bg-indigo-600 text-white shadow-md hover:bg-indigo-700'
+              : 'border-slate-200 bg-white/95 text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          {bloquearDibujoPlano ? (
+            <Lock className="h-4 w-4" />
+          ) : (
+            <Unlock className="h-4 w-4" />
+          )}
+          <span>Bloquear dibujo</span>
+        </button>
+
+        {bloquearDibujoPlano && (
+          <div className="pointer-events-none inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/95 px-3 py-2 text-xs font-bold text-indigo-800 shadow-sm backdrop-blur">
+            <Lock className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+            <span>Dibujo bloqueado · Medidas reales</span>
+          </div>
+        )}
+
         <div className="hidden sm:flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white/90 px-3 py-2 text-xs text-slate-600 shadow-sm backdrop-blur">
           <span className="font-semibold text-slate-800">{planta.nombre}</span>
           <span>·</span>
@@ -1853,7 +2400,9 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
           <span>·</span>
           {modoMoverHabitaciones ? (
             <span className="font-semibold text-amber-700">
-              Arrastra cualquier habitación (imán automático ≤ 12 cm)
+              {bloquearDibujoPlano
+                ? 'Arrastra para ajustar solo la posición del dibujo (imán ≤ 12 cm)'
+                : 'Arrastra cualquier habitación (imán automático ≤ 12 cm)'}
             </span>
           ) : (
             <span>Toca una habitación o cota · Arrastra puertas/ventanas</span>
@@ -2132,10 +2681,12 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
           {/* 1. Polígonos continuos de habitaciones (4 vértices rectangular o 6 vértices en L) */}
           {planta.habitaciones.map((hab) => {
             const seleccionada = hab.id === habitacionSeleccionadaId;
-            const geom = getGeometriaHabitacion(hab);
+            const geom = getGeometriaVisualHabitacion(hab, bloquearDibujoPlano);
+            const geomReal = getGeometriaRealHabitacion(hab);
+            const cajaVis = obtenerCajaVisualHabitacion(hab, bloquearDibujoPlano);
             const polyPoints = geom.vertices.map((v) => `${v.x},${v.y}`).join(' ');
-            const areaM2 = geom.areaSueloCm2 / 10000;
-            const minDim = Math.min(hab.anchoCm, hab.largoCm);
+            const areaM2 = geomReal.areaSueloCm2 / 10000;
+            const minDim = Math.min(cajaVis.anchoCm, cajaVis.largoCm);
             const titleSize = Math.max(12, Math.min(18, minDim * 0.12));
             const subSize = Math.max(10.5, Math.min(14, minDim * 0.095));
 
@@ -2168,37 +2719,52 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                 )}
 
                 {/* Zonas de techo */}
-                {hab.zonasTecho.map((z) => (
-                  <g key={z.id} pointerEvents="none">
-                    <rect
-                      x={hab.x + z.x}
-                      y={hab.y + z.y}
-                      width={z.anchoCm}
-                      height={z.largoCm}
-                      fill={z.colorHex || '#e0f2fe'}
-                      fillOpacity={0.35}
-                      stroke="#6366f1"
-                      strokeWidth={2.5}
-                      strokeDasharray="8 6"
-                    />
-                    <text
-                      x={hab.x + z.x + z.anchoCm / 2}
-                      y={hab.y + z.y + z.largoCm / 2}
-                      textAnchor="middle"
-                      dominantBaseline="middle"
-                      fontSize={12}
-                      fontWeight={700}
-                      fill="#4338ca"
-                    >
-                      {z.nombre ? `${z.nombre} · ` : ''}h: {z.alturaCm} cm
-                    </text>
-                  </g>
-                ))}
+                {hab.zonasTecho.map((z) => {
+                  const zp0 = puntoLocalRealAPlantaVisual(hab, z.x, z.y, bloquearDibujoPlano);
+                  const zp1 = puntoLocalRealAPlantaVisual(
+                    hab,
+                    z.x + z.anchoCm,
+                    z.y + z.largoCm,
+                    bloquearDibujoPlano,
+                  );
+                  const zx = Math.min(zp0.x, zp1.x);
+                  const zy = Math.min(zp0.y, zp1.y);
+                  const zw = Math.max(1, Math.abs(zp1.x - zp0.x));
+                  const zl = Math.max(1, Math.abs(zp1.y - zp0.y));
+                  return (
+                    <g key={z.id} pointerEvents="none">
+                      <rect
+                        x={zx}
+                        y={zy}
+                        width={zw}
+                        height={zl}
+                        fill={z.colorHex || '#e0f2fe'}
+                        fillOpacity={0.35}
+                        stroke="#6366f1"
+                        strokeWidth={2.5}
+                        strokeDasharray="8 6"
+                      />
+                      <text
+                        x={zx + zw / 2}
+                        y={zy + zl / 2}
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                        fontSize={12}
+                        fontWeight={700}
+                        fill="#4338ca"
+                      >
+                        {z.nombre ? `${z.nombre} · ` : ''}h: {z.alturaCm} cm
+                      </text>
+                    </g>
+                  );
+                })}
 
                 {/* Elementos arquitectónicos */}
-                {hab.elementosArquitectonicos.map((el) => renderElemento2D(hab, el))}
+                {hab.elementosArquitectonicos.map((el) =>
+                  renderElemento2D(hab, el, bloquearDibujoPlano),
+                )}
 
-                {/* Única etiqueta centrada en el brazo principal interior */}
+                {/* Única etiqueta centrada en el brazo principal interior (m² siempre reales) */}
                 <g pointerEvents="none">
                   <text
                     x={geom.centroEtiqueta.x}
@@ -2228,14 +2794,19 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
             );
           })}
 
-          {/* 2. Muros perimetrales reales (4 o 6 segmentos sin ninguna línea interior en L) */}
+          {/* 2. Muros perimetrales (4 o 6 segmentos sin ninguna línea interior en L) */}
           {planta.habitaciones.map((hab) => {
             const seleccionada = hab.id === habitacionSeleccionadaId;
-            const geomHab = getGeometriaHabitacion(hab);
+            const geomHab = getGeometriaVisualHabitacion(hab, bloquearDibujoPlano);
             return (
               <g key={`walls-${hab.id}`} pointerEvents="none">
                 {geomHab.segmentosPared.map((seg) => {
-                  const segPared = obtenerSegmentosParedInterior(hab, seg.id, planta.habitaciones);
+                  const segPared = obtenerSegmentosParedInterior(
+                    hab,
+                    seg.id,
+                    planta.habitaciones,
+                    bloquearDibujoPlano,
+                  );
                   return (
                     <g key={seg.id}>
                       {segPared.solidos.map((tramo, i) => {
@@ -2285,19 +2856,25 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
             .map((hab) => (
               <g key={`openings-bg-${hab.id}`} pointerEvents="none">
                 {hab.ventanas.map((v) => (
-                  <g key={v.id}>{renderVentanaVisual(hab, v, false, false)}</g>
+                  <g key={v.id}>
+                    {renderVentanaVisual(hab, v, false, false, bloquearDibujoPlano)}
+                  </g>
                 ))}
                 {hab.puertas.map((p) => (
-                  <g key={p.id}>{renderPuertaVisual(hab, p, false, false)}</g>
+                  <g key={p.id}>
+                    {renderPuertaVisual(hab, p, false, false, bloquearDibujoPlano)}
+                  </g>
                 ))}
               </g>
             ))}
 
-          {/* 4. Cotas automáticas en cm: las 4 o 6 paredes perimetrales (pastillas azules clicables) */}
+          {/* 4. Cotas automáticas en cm: las 4 o 6 paredes perimetrales (pastillas azules clicables con medidas REALES) */}
           {mostrarCotas &&
             planta.habitaciones.map((hab) => {
               const seleccionada = hab.id === habitacionSeleccionadaId;
-              const geomHab = getGeometriaHabitacion(hab);
+              const geomHab = getGeometriaVisualHabitacion(hab, bloquearDibujoPlano);
+              const geomReal = getGeometriaRealHabitacion(hab);
+              const mapaReal = new Map(geomReal.segmentosPared.map((s) => [s.id, s]));
               const pref = hab.medidaConfirmada ? '' : '~';
 
               if (!seleccionada) {
@@ -2309,6 +2886,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                       if (geomHab.forma === 'rectangular' && seg.id !== 'norte' && seg.id !== 'oeste') {
                         return null;
                       }
+                      const longitudReal = mapaReal.get(seg.id)?.longitudCm ?? seg.longitudCm;
                       const mid = puntoEnSegmento(seg, seg.longitudCm / 2);
                       const lx = mid.x + seg.nx * 15;
                       const ly = mid.y + seg.ny * 15;
@@ -2316,7 +2894,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                       const campo = obtenerCampoMedidaParaSegmento(hab, seg.id);
                       const hoverKey = `${hab.id}:${seg.id}`;
                       const hovered = cotaHover === hoverKey;
-                      const label = `${pref}${seg.longitudCm}`;
+                      const label = `${pref}${longitudReal}`;
                       const miniW = Math.max(34, label.length * 6.5 + 10);
                       const hitW = Math.max(miniW + 10, 44);
 
@@ -2344,7 +2922,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                           }}
                         >
                           <title>
-                            {`Editar ${ETIQUETAS_CAMPO_MEDIDA[campo]} de ${hab.nombre} (${seg.longitudCm} cm)`}
+                            {`Editar ${ETIQUETAS_CAMPO_MEDIDA[campo]} de ${hab.nombre} (${longitudReal} cm)`}
                           </title>
                           {/* Área táctil cómoda para iPad */}
                           <rect
@@ -2389,11 +2967,14 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
             })}
 
           {mostrarCotas && habitacionSeleccionada && (() => {
-            const geomHab = getGeometriaHabitacion(habitacionSeleccionada);
+            const geomHab = getGeometriaVisualHabitacion(habitacionSeleccionada, bloquearDibujoPlano);
+            const geomReal = getGeometriaRealHabitacion(habitacionSeleccionada);
+            const mapaReal = new Map(geomReal.segmentosPared.map((s) => [s.id, s]));
             const pref = habitacionSeleccionada.medidaConfirmada ? '' : '~';
             return (
               <g pointerEvents="none">
                 {geomHab.segmentosPared.map((seg) => {
+                  const longitudReal = mapaReal.get(seg.id)?.longitudCm ?? seg.longitudCm;
                   const off = seg.longitudCm < 95 ? 18 : 26;
                   // Desplazar hacia fuera de la habitación (-nx, -ny)
                   const ox = -seg.nx * off;
@@ -2406,7 +2987,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                   const tx = mid.x + ox;
                   const ty = mid.y + oy;
                   const vertical = Math.abs(seg.uy) > 0.5;
-                  const label = `${pref}${seg.longitudCm} cm`;
+                  const label = `${pref}${longitudReal} cm`;
                   const pillW = Math.max(54, label.length * 7 + 12);
                   const hitW = Math.max(pillW + 14, 62);
                   const campo = obtenerCampoMedidaParaSegmento(habitacionSeleccionada, seg.id);
@@ -2463,7 +3044,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                         }}
                       >
                         <title>
-                          {`Clic para editar ${ETIQUETAS_CAMPO_MEDIDA[campo]} (${seg.longitudCm} cm)`}
+                          {`Clic para editar ${ETIQUETAS_CAMPO_MEDIDA[campo]} (${longitudReal} cm)`}
                         </title>
                         {/* Área táctil invisible ampliada para iPad/iPhone */}
                         <rect
@@ -2535,13 +3116,13 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                       <title>
                         {`${m.nombre} (${m.anchoCm}×${m.fondoCm}×${m.altoCm} cm)${hayConflicto ? ` · ⚠ ${conf.mensajes.join(' / ')}` : ''}`}
                       </title>
-                      {renderMuebleVisual2D(hab, m, sel, hayConflicto)}
+                      {renderMuebleVisual2D(hab, m, sel, hayConflicto, bloquearDibujoPlano)}
                     </g>
                   );
                 }),
               )}
 
-              {/* Cotas temporales de paso libre alrededor del mueble seleccionado o arrastrado */}
+              {/* Cotas temporales de paso libre alrededor del mueble seleccionado o arrastrado (valores REALES) */}
               {habitacionSeleccionada &&
                 elementoSeleccionado?.habitacionId === habitacionSeleccionada.id &&
                 elementoSeleccionado.tipo === 'mueble' &&
@@ -2556,23 +3137,35 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                       {cotas.map((c) => {
                         const comodo = c.distanciaCm >= 60;
                         const color = comodo ? '#059669' : '#d97706';
-                        const mx = (c.x1 + c.x2) / 2;
-                        const my = (c.y1 + c.y2) / 2;
+                        const p1 = puntoLocalRealAPlantaVisual(
+                          habitacionSeleccionada,
+                          c.x1 - habitacionSeleccionada.x,
+                          c.y1 - habitacionSeleccionada.y,
+                          bloquearDibujoPlano,
+                        );
+                        const p2 = puntoLocalRealAPlantaVisual(
+                          habitacionSeleccionada,
+                          c.x2 - habitacionSeleccionada.x,
+                          c.y2 - habitacionSeleccionada.y,
+                          bloquearDibujoPlano,
+                        );
+                        const mx = (p1.x + p2.x) / 2;
+                        const my = (p1.y + p2.y) / 2;
                         const txt = `${c.distanciaCm} cm`;
                         const pw = Math.max(38, txt.length * 6.2 + 8);
                         return (
                           <g key={`paso-${c.lado}`}>
                             <line
-                              x1={c.x1}
-                              y1={c.y1}
-                              x2={c.x2}
-                              y2={c.y2}
+                              x1={p1.x}
+                              y1={p1.y}
+                              x2={p2.x}
+                              y2={p2.y}
                               stroke={color}
                               strokeWidth={1.6}
                               strokeDasharray="4 3"
                             />
-                            <circle cx={c.x1} cy={c.y1} r={2.5} fill={color} />
-                            <circle cx={c.x2} cy={c.y2} r={2.5} fill={color} />
+                            <circle cx={p1.x} cy={p1.y} r={2.5} fill={color} />
+                            <circle cx={p2.x} cy={p2.y} r={2.5} fill={color} />
                             <rect
                               x={mx - pw / 2}
                               y={my - 8.5}
@@ -2606,10 +3199,24 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
             <g pointerEvents={modoMoverHabitaciones ? 'none' : undefined}>
               {habitacionSeleccionada.elementosArquitectonicos.map((el) => {
                 const isV = elementoEsVerticalEnPlanta(habitacionSeleccionada, el);
-                const w = isV ? el.fondoCm : el.anchoCm;
-                const h = isV ? el.anchoCm : el.fondoCm;
-                const gx = habitacionSeleccionada.x + el.x;
-                const gy = habitacionSeleccionada.y + el.y;
+                const wReal = isV ? el.fondoCm : el.anchoCm;
+                const hReal = isV ? el.anchoCm : el.fondoCm;
+                const p0 = puntoLocalRealAPlantaVisual(
+                  habitacionSeleccionada,
+                  el.x,
+                  el.y,
+                  bloquearDibujoPlano,
+                );
+                const p1 = puntoLocalRealAPlantaVisual(
+                  habitacionSeleccionada,
+                  el.x + wReal,
+                  el.y + hReal,
+                  bloquearDibujoPlano,
+                );
+                const gx = Math.min(p0.x, p1.x);
+                const gy = Math.min(p0.y, p1.y);
+                const w = Math.max(2, Math.abs(p1.x - p0.x));
+                const h = Math.max(2, Math.abs(p1.y - p0.y));
                 const sel =
                   elementoSeleccionado?.habitacionId === habitacionSeleccionada.id &&
                   elementoSeleccionado.tipo === 'elemento' &&
@@ -2680,6 +3287,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                   v.pared,
                   v.posicionCm,
                   v.anchoCm,
+                  bloquearDibujoPlano,
                 );
                 const cursorResize = Math.abs(seg.ux) > 0.5 ? 'ew-resize' : 'ns-resize';
                 return (
@@ -2701,7 +3309,13 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                       onPointerUp={handleHuecoPointerUp}
                       onPointerCancel={handleHuecoPointerUp}
                     >
-                      {renderVentanaVisual(habitacionSeleccionada, v, true, arrastrando || sel)}
+                      {renderVentanaVisual(
+                        habitacionSeleccionada,
+                        v,
+                        true,
+                        arrastrando || sel,
+                        bloquearDibujoPlano,
+                      )}
                       <line
                         x1={x1}
                         y1={y1}
@@ -2768,6 +3382,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                   p.pared,
                   p.posicionCm,
                   p.anchoCm,
+                  bloquearDibujoPlano,
                 );
                 const cursorResize = Math.abs(seg.ux) > 0.5 ? 'ew-resize' : 'ns-resize';
                 return (
@@ -2789,7 +3404,13 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                       onPointerUp={handleHuecoPointerUp}
                       onPointerCancel={handleHuecoPointerUp}
                     >
-                      {renderPuertaVisual(habitacionSeleccionada, p, true, arrastrando || sel)}
+                      {renderPuertaVisual(
+                        habitacionSeleccionada,
+                        p,
+                        true,
+                        arrastrando || sel,
+                        bloquearDibujoPlano,
+                      )}
                       <line
                         x1={x1}
                         y1={y1}
