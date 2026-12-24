@@ -27,6 +27,15 @@ import {
   obtenerSegmentosParedInterior,
   puntoLocalRealAPlantaVisual,
 } from './geometria';
+import {
+  ParedCompartida,
+  detectarParedesCompartidas,
+  esHuecoNativoDuplicadoSecundario,
+  huecoEnTramoCompartido,
+  obtenerHuecosEfectivosHabitacion,
+  obtenerParedesCompartidasDePared,
+  restarIntervalos,
+} from './paredesCompartidas';
 
 export type Alcance3D = 'planta' | 'casa';
 export type ModoTechos3D = 'ocultos' | 'semitransparentes' | 'visibles';
@@ -168,6 +177,11 @@ function fusionarIntervalosPuerta(puertas: IntervaloPuerta[]): IntervaloPuerta[]
   return res;
 }
 
+interface PerfilMuroHueco3D {
+  grosorTotalM: number;
+  zCentroM: number;
+}
+
 function construirMallaParedTramo(
   t0: number,
   t1: number,
@@ -177,9 +191,11 @@ function construirMallaParedTramo(
   colorHex: string,
   plantaId: string,
   habId: string,
+  zStartM = 0,
+  depthM = GROSOR_PARED_M,
 ): THREE.Mesh | null {
   const largoTramo = t1 - t0;
-  if (largoTramo < 0.04 || alturaM < 0.1) return null;
+  if (largoTramo < 0.04 || alturaM < 0.1 || depthM < 0.01) return null;
 
   const margen = 0.015;
   const puertasRecortadas: IntervaloPuerta[] = [];
@@ -231,7 +247,7 @@ function construirMallaParedTramo(
   }
 
   const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: GROSOR_PARED_M,
+    depth: depthM,
     bevelEnabled: false,
   });
 
@@ -243,21 +259,27 @@ function construirMallaParedTramo(
   });
 
   const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.z = zStartM;
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   mesh.userData = { habitacionId: habId, plantaId };
   return mesh;
 }
 
-function construirVentana3D(v: Ventana, alturaParedM: number): THREE.Group {
+function construirVentana3D(
+  v: Ventana,
+  alturaParedM: number,
+  perfilMuro?: PerfilMuroHueco3D,
+): THREE.Group {
   const grp = new THREE.Group();
   const w = Math.max(0.2, v.anchoCm * CM_TO_M);
   const y0 = Math.max(0.01, v.alturaSueloCm * CM_TO_M);
   const h = Math.max(0.2, Math.min(alturaParedM - y0 - 0.01, v.altoCm * CM_TO_M));
   const x0 = v.posicionCm * CM_TO_M;
   const marco = Math.min(0.045, w * 0.12, h * 0.12);
-  const fondo = GROSOR_PARED_M + 0.012;
-  const zCentro = GROSOR_PARED_M / 2;
+  const grosorMuro = perfilMuro?.grosorTotalM ?? GROSOR_PARED_M;
+  const fondo = grosorMuro + 0.012;
+  const zCentro = perfilMuro?.zCentroM ?? GROSOR_PARED_M / 2;
 
   const matMarco = new THREE.MeshStandardMaterial({
     color: '#cbd5e1',
@@ -313,14 +335,20 @@ function construirVentana3D(v: Ventana, alturaParedM: number): THREE.Group {
   return grp;
 }
 
-function construirPuerta3D(p: Puerta, alturaParedM: number, puertasAbiertas: boolean): THREE.Group {
+function construirPuerta3D(
+  p: Puerta,
+  alturaParedM: number,
+  puertasAbiertas: boolean,
+  perfilMuro?: PerfilMuroHueco3D,
+): THREE.Group {
   const grp = new THREE.Group();
   const w = Math.max(0.35, p.anchoCm * CM_TO_M);
   const h = Math.max(0.5, Math.min(alturaParedM - 0.01, p.altoCm * CM_TO_M));
   const x0 = p.posicionCm * CM_TO_M;
   const marco = Math.min(0.045, w * 0.1);
-  const fondo = GROSOR_PARED_M + 0.014;
-  const zCentro = GROSOR_PARED_M / 2;
+  const grosorMuro = perfilMuro?.grosorTotalM ?? GROSOR_PARED_M;
+  const fondo = grosorMuro + 0.014;
+  const zCentro = perfilMuro?.zCentroM ?? GROSOR_PARED_M / 2;
 
   const ap = resolverAperturaPuerta(p);
   const esCristalera = ap.tipoApertura === 'corredera' && w >= 1.35;
@@ -349,6 +377,14 @@ function construirPuerta3D(p: Puerta, alturaParedM: number, puertasAbiertas: boo
   dintel.receiveShadow = true;
 
   grp.add(jIzq, jDer, dintel);
+
+  // Umbral a ras de suelo en tabiques compartidos anchos para evitar rendijas entre suelos vecinos
+  if (grosorMuro > 0.09) {
+    const umbral = new THREE.Mesh(new THREE.BoxGeometry(w, 0.02, grosorMuro), matMarco);
+    umbral.position.set(x0 + w / 2, -0.01, zCentro);
+    umbral.receiveShadow = true;
+    grp.add(umbral);
+  }
 
   const innerW = Math.max(0.2, w - marco * 2);
   const innerH = Math.max(0.4, h - marco - 0.008);
@@ -549,7 +585,10 @@ function construirElemento3D(
   return grp;
 }
 
-function construirInstalacionPared3D(inst: InstalacionElectrica): THREE.Group {
+function construirInstalacionPared3D(
+  inst: InstalacionElectrica,
+  zCaraInteriorM = GROSOR_PARED_M,
+): THREE.Group {
   const grp = new THREE.Group();
   const { anchoCm, altoCm } = resolverTamanoInstalacion(inst);
   const w = Math.max(0.05, anchoCm * CM_TO_M);
@@ -561,7 +600,7 @@ function construirInstalacionPared3D(inst: InstalacionElectrica): THREE.Group {
     new THREE.BoxGeometry(w, h, 0.014),
     new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.4 }),
   );
-  placa.position.set(x, y, GROSOR_PARED_M + 0.007);
+  placa.position.set(x, y, zCaraInteriorM + 0.007);
 
   const centro = new THREE.Mesh(
     new THREE.BoxGeometry(w * 0.55, h * 0.55, 0.006),
@@ -570,7 +609,7 @@ function construirInstalacionPared3D(inst: InstalacionElectrica): THREE.Group {
       roughness: 0.35,
     }),
   );
-  centro.position.set(x, y, GROSOR_PARED_M + 0.015);
+  centro.position.set(x, y, zCaraInteriorM + 0.015);
 
   grp.add(placa, centro);
   return grp;
@@ -1133,6 +1172,24 @@ function construirTechoYZonas3D(
   return grp;
 }
 
+function calcularPerfilCompartido3D(separacionExteriorCm: number): {
+  zStartM: number;
+  zEndM: number;
+  depthM: number;
+  perfilHueco: PerfilMuroHueco3D;
+} {
+  const halfSepM = (separacionExteriorCm * CM_TO_M) / 2;
+  const zStartM = -halfSepM;
+  const zEndM = Math.max(GROSOR_PARED_M, zStartM + 0.035);
+  const depthM = zEndM - zStartM;
+  return {
+    zStartM,
+    zEndM,
+    depthM,
+    perfilHueco: { grosorTotalM: depthM * 2, zCentroM: zStartM },
+  };
+}
+
 function construirHabitacion3D(
   hab: Habitacion,
   planta: Planta,
@@ -1140,11 +1197,18 @@ function construirHabitacion3D(
   opciones: OpcionesEscena3D,
   interactables: THREE.Object3D[],
   bloquearDibujoPlano = false,
+  paredesCompartidas: ParedCompartida[] = [],
 ): THREE.Group {
   const habGroup = new THREE.Group();
   habGroup.name = `hab-${hab.id}`;
   const seleccionada = hab.id === opciones.habitacionSeleccionadaId;
   const geom = getGeometriaVisualHabitacion(hab, bloquearDibujoPlano);
+  const huecosEfectivos = obtenerHuecosEfectivosHabitacion(
+    hab,
+    planta.habitaciones,
+    paredesCompartidas,
+    bloquearDibujoPlano,
+  );
 
   // 1. Suelo (THREE.Shape desde vértices visuales — 4 en rectangular, 6 en L sin líneas internas)
   const floorShape = crearShapeDesdePoligono2D(hab, bloquearDibujoPlano);
@@ -1214,24 +1278,27 @@ function construirHabitacion3D(
     if (segsInterior.solidos.length === 0) continue;
 
     const factorSeg = obtenerFactorEscalaSegmento(hab, seg.id, bloquearDibujoPlano);
+    const puertasEfSeg = huecosEfectivos.puertas.filter((p) => p.pared === seg.id);
+    const ventanasEfSeg = huecosEfectivos.ventanas.filter((v) => v.pared === seg.id);
     const puertasParedReal = hab.puertas.filter((p) => p.pared === seg.id);
     const ventanasParedReal = hab.ventanas.filter((v) => v.pared === seg.id);
-    const puertasPared = puertasParedReal.map((p) => ({
+
+    const puertasParedPerforar: Puerta[] = puertasEfSeg.map((p) => ({
       ...p,
-      posicionCm: p.posicionCm * factorSeg,
-      anchoCm: p.anchoCm * factorSeg,
+      posicionCm: p.esCompartida ? p.posicionVisualCm : p.posicionCm * factorSeg,
+      anchoCm: p.esCompartida ? p.anchoVisualCm : p.anchoCm * factorSeg,
     }));
-    const ventanasPared = ventanasParedReal.map((v) => ({
+    const ventanasParedPerforar: Ventana[] = ventanasEfSeg.map((v) => ({
       ...v,
-      posicionCm: v.posicionCm * factorSeg,
-      anchoCm: v.anchoCm * factorSeg,
+      posicionCm: v.esCompartida ? v.posicionVisualCm : v.posicionCm * factorSeg,
+      anchoCm: v.esCompartida ? v.anchoVisualCm : v.anchoCm * factorSeg,
     }));
 
     // En exteriores sin huecos altos, usamos altura de murete/peto (115 cm) para dejar pasar la luz solar
     let alturaCm = hab.alturaTechoCm;
     if (hab.esExterior) {
-      const maxTopPuerta = puertasParedReal.reduce((m, p) => Math.max(m, p.altoCm), 0);
-      const maxTopVentana = ventanasParedReal.reduce(
+      const maxTopPuerta = puertasEfSeg.reduce((m, p) => Math.max(m, p.altoCm), 0);
+      const maxTopVentana = ventanasEfSeg.reduce(
         (m, v) => Math.max(m, v.alturaSueloCm + v.altoCm),
         0,
       );
@@ -1243,15 +1310,82 @@ function construirHabitacion3D(
     }
     const alturaM = Math.max(0.2, alturaCm * CM_TO_M);
 
+    const compartidasSeg = obtenerParedesCompartidasDePared(hab.id, seg.id, paredesCompartidas);
+    const subtramosCompartidos: {
+      inicioCm: number;
+      finCm: number;
+      zStartM: number;
+      zEndM: number;
+      depthM: number;
+    }[] = [];
+
+    for (const ori of compartidasSeg) {
+      if (Math.abs(ori.separacionExteriorCm) < 0.25) continue;
+      const perf = calcularPerfilCompartido3D(ori.separacionExteriorCm);
+      for (const tr of ori.tramosSolidosPropios) {
+        if (tr.finPropioVisCm - tr.inicioPropioVisCm > 0.5) {
+          subtramosCompartidos.push({
+            inicioCm: tr.inicioPropioVisCm,
+            finCm: tr.finPropioVisCm,
+            zStartM: perf.zStartM,
+            zEndM: perf.zEndM,
+            depthM: perf.depthM,
+          });
+        }
+      }
+    }
+    subtramosCompartidos.sort((a, b) => a.inicioCm - b.inicioCm);
+
     const wallGroup = construirGrupoLocalSegmento(seg, yBaseM);
+    const subtramosRender: {
+      inicioCm: number;
+      finCm: number;
+      zStartM: number;
+      zEndM: number;
+      depthM: number;
+    }[] = [];
 
     for (const tramo of segsInterior.solidos) {
-      const t0 = tramo.inicioCm * CM_TO_M;
-      const t1 = tramo.finCm * CM_TO_M;
-      const puertasEnTramo = puertasPared.filter(
+      const compEnTramo: typeof subtramosCompartidos = [];
+      let cursor = tramo.inicioCm;
+      for (const sc of subtramosCompartidos) {
+        const s0 = Math.max(cursor, sc.inicioCm);
+        const s1 = Math.min(tramo.finCm, sc.finCm);
+        if (s1 - s0 > 0.5) {
+          compEnTramo.push({
+            ...sc,
+            inicioCm: s0,
+            finCm: s1,
+          });
+          cursor = s1;
+        }
+      }
+
+      const noComp = restarIntervalos(
+        [tramo],
+        compEnTramo.map((c) => ({ inicioCm: c.inicioCm, finCm: c.finCm })),
+      );
+      for (const nc of noComp) {
+        subtramosRender.push({
+          inicioCm: nc.inicioCm,
+          finCm: nc.finCm,
+          zStartM: 0,
+          zEndM: GROSOR_PARED_M,
+          depthM: GROSOR_PARED_M,
+        });
+      }
+      for (const sc of compEnTramo) {
+        subtramosRender.push(sc);
+      }
+    }
+
+    for (const sub of subtramosRender) {
+      const t0 = sub.inicioCm * CM_TO_M;
+      const t1 = sub.finCm * CM_TO_M;
+      const puertasEnTramo = puertasParedPerforar.filter(
         (p) => (p.posicionCm + p.anchoCm) * CM_TO_M > t0 + 0.02 && p.posicionCm * CM_TO_M < t1 - 0.02,
       );
-      const ventanasEnTramo = ventanasPared.filter(
+      const ventanasEnTramo = ventanasParedPerforar.filter(
         (v) => (v.posicionCm + v.anchoCm) * CM_TO_M > t0 + 0.02 && v.posicionCm * CM_TO_M < t1 - 0.02,
       );
 
@@ -1264,6 +1398,8 @@ function construirHabitacion3D(
         paredData.colorHex,
         planta.id,
         hab.id,
+        sub.zStartM,
+        sub.depthM,
       );
       if (wallMesh) {
         wallGroup.add(wallMesh);
@@ -1271,12 +1407,95 @@ function construirHabitacion3D(
       }
     }
 
-    // Marcos, hojas y cristales de puertas y ventanas de esta pared (eje horizontal escalado, altura Y real 1:1)
-    for (const v of ventanasPared) {
-      wallGroup.add(construirVentana3D(v, alturaM));
+    // Marcos, hojas y cristales: se instancian UNA sola vez por hueco compartido (nativos no duplicados)
+    for (const v of ventanasParedReal) {
+      if (
+        esHuecoNativoDuplicadoSecundario(
+          hab,
+          'ventana',
+          v,
+          planta.habitaciones,
+          paredesCompartidas,
+          bloquearDibujoPlano,
+        )
+      ) {
+        continue;
+      }
+      const match = huecoEnTramoCompartido(
+        hab,
+        seg.id,
+        v.posicionCm,
+        v.anchoCm,
+        paredesCompartidas,
+        bloquearDibujoPlano,
+      );
+      const perfilMuro = (() => {
+        if (!match) return undefined;
+        const perf = calcularPerfilCompartido3D(match.separacionExteriorCm);
+        if (v.compartirConContigua === false) {
+          return {
+            grosorTotalM: perf.depthM,
+            zCentroM: perf.zStartM + perf.depthM / 2,
+          };
+        }
+        return perf.perfilHueco;
+      })();
+      wallGroup.add(
+        construirVentana3D(
+          {
+            ...v,
+            posicionCm: v.posicionCm * factorSeg,
+            anchoCm: v.anchoCm * factorSeg,
+          },
+          alturaM,
+          perfilMuro,
+        ),
+      );
     }
-    for (const p of puertasPared) {
-      wallGroup.add(construirPuerta3D(p, alturaM, opciones.puertasAbiertas));
+    for (const p of puertasParedReal) {
+      if (
+        esHuecoNativoDuplicadoSecundario(
+          hab,
+          'puerta',
+          p,
+          planta.habitaciones,
+          paredesCompartidas,
+          bloquearDibujoPlano,
+        )
+      ) {
+        continue;
+      }
+      const match = huecoEnTramoCompartido(
+        hab,
+        seg.id,
+        p.posicionCm,
+        p.anchoCm,
+        paredesCompartidas,
+        bloquearDibujoPlano,
+      );
+      const perfilMuro = (() => {
+        if (!match) return undefined;
+        const perf = calcularPerfilCompartido3D(match.separacionExteriorCm);
+        if (p.compartirConContigua === false) {
+          return {
+            grosorTotalM: perf.depthM,
+            zCentroM: perf.zStartM + perf.depthM / 2,
+          };
+        }
+        return perf.perfilHueco;
+      })();
+      wallGroup.add(
+        construirPuerta3D(
+          {
+            ...p,
+            posicionCm: p.posicionCm * factorSeg,
+            anchoCm: p.anchoCm * factorSeg,
+          },
+          alturaM,
+          opciones.puertasAbiertas,
+          perfilMuro,
+        ),
+      );
     }
 
     // Instalaciones eléctricas en pared (opcional, posición/ancho horizontal escalados, altura Y real 1:1)
@@ -1284,12 +1503,19 @@ function construirHabitacion3D(
       const instsPared = hab.instalaciones.filter((i) => i.pared === seg.id);
       for (const inst of instsPared) {
         const { anchoCm } = resolverTamanoInstalacion(inst);
+        const posVisCm = inst.posicionCm * factorSeg;
+        const subMatch = subtramosRender.find(
+          (sr) => posVisCm >= sr.inicioCm - 0.5 && posVisCm <= sr.finCm + 0.5,
+        );
         wallGroup.add(
-          construirInstalacionPared3D({
-            ...inst,
-            posicionCm: inst.posicionCm * factorSeg,
-            anchoCm: anchoCm * factorSeg,
-          }),
+          construirInstalacionPared3D(
+            {
+              ...inst,
+              posicionCm: posVisCm,
+              anchoCm: anchoCm * factorSeg,
+            },
+            subMatch ? subMatch.zEndM : GROSOR_PARED_M,
+          ),
         );
       }
     }
@@ -1388,6 +1614,7 @@ export function construirEscenaCasa3D(
     const yBaseM = opciones.alcance === 'casa' ? (elev?.yBaseM ?? 0) : 0;
     const plantaGroup = new THREE.Group();
     plantaGroup.name = `planta-${planta.id}`;
+    const paredesCompartidas = detectarParedesCompartidas(planta.habitaciones, bloquearDibujoPlano);
 
     for (const hab of planta.habitaciones) {
       const habGrp = construirHabitacion3D(
@@ -1397,6 +1624,7 @@ export function construirEscenaCasa3D(
         opciones,
         interactables,
         bloquearDibujoPlano,
+        paredesCompartidas,
       );
       plantaGroup.add(habGrp);
     }

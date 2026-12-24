@@ -4,6 +4,8 @@ import {
   Habitacion,
   LadoBrazoSofaL,
   Mueble,
+  Puerta,
+  Ventana,
   resolverAperturaPuerta,
   resolverAperturaVentana,
   resolverConfigSofaL,
@@ -720,7 +722,11 @@ function muebleIntersectaSectorBarrido(
  * 1) Sobresale del polígono real de la habitación (respetando habitaciones en L).
  * 2) Invade el arco de barrido de una puerta o ventana abatible hacia el interior.
  */
-export function detectarConflictosMueble(hab: Habitacion, mueble: Mueble): ConflictosMueble {
+export function detectarConflictosMueble(
+  hab: Habitacion,
+  mueble: Mueble,
+  huecosExtra?: { puertas?: Puerta[]; ventanas?: Ventana[] },
+): ConflictosMueble {
   const geomHab = getGeometriaRealHabitacion(hab);
   const g = obtenerGeometriaMuebleMundo(hab, mueble);
 
@@ -797,7 +803,8 @@ export function detectarConflictosMueble(hab: Habitacion, mueble: Mueble): Confl
     );
   };
 
-  for (const p of hab.puertas) {
+  const puertasCheck = huecosExtra?.puertas ? [...hab.puertas, ...huecosExtra.puertas] : hab.puertas;
+  for (const p of puertasCheck) {
     const ap = resolverAperturaPuerta(p);
     if (mueble.elevacionSueloCm < p.altoCm - 1) {
       if (
@@ -810,7 +817,10 @@ export function detectarConflictosMueble(hab: Habitacion, mueble: Mueble): Confl
   }
 
   if (!invadeBarrido) {
-    for (const v of hab.ventanas) {
+    const ventanasCheck = huecosExtra?.ventanas
+      ? [...hab.ventanas, ...huecosExtra.ventanas]
+      : hab.ventanas;
+    for (const v of ventanasCheck) {
       const ap = resolverAperturaVentana(v);
       const solapeVertical =
         mueble.elevacionSueloCm + mueble.altoCm > v.alturaSueloCm + 1 &&

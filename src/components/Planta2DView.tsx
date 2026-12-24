@@ -72,6 +72,17 @@ import {
   getPoligonoMuebleLocal,
 } from '../utils/muebles';
 import { formatearM2 } from '../utils/superficies';
+import {
+  PuertaEfectiva,
+  VentanaEfectiva,
+  convertirPosicionVecinaAOrigen,
+  detectarParedesCompartidas,
+  esHuecoNativoDuplicadoSecundario,
+  huecoEnTramoCompartido,
+  obtenerHuecosEfectivosHabitacion,
+  obtenerParedesCompartidasDePared,
+  restarIntervalos,
+} from '../utils/paredesCompartidas';
 
 interface Planta2DViewProps {
   planta: Planta;
@@ -106,6 +117,10 @@ interface DragHuecoState {
   paredActual: IdPared;
   anchoCm: number;
   altoCm: number;
+  esCompartida?: boolean;
+  habitacionOrigenId?: string;
+  huecoOrigenId?: string;
+  paredOrigen?: IdPared;
 }
 
 interface ResizeHueco2DState {
@@ -118,6 +133,10 @@ interface ResizeHueco2DState {
   altoCm: number;
   minW: number;
   pointerId: number;
+  esCompartida?: boolean;
+  habitacionOrigenId?: string;
+  huecoOrigenId?: string;
+  paredOrigen?: IdPared;
 }
 
 interface ResizeElem2DState {
@@ -266,6 +285,50 @@ function renderHojaConArco2D(
   );
 }
 
+interface AjusteCompartido2D {
+  offsetNormalCm: number;
+  grosorCorteCm: number;
+  posVisCm?: number;
+  anchoVisCm?: number;
+}
+
+function calcularCoordsHueco2D(
+  hab: Habitacion,
+  pared: IdPared,
+  posicionCm: number,
+  anchoCm: number,
+  bloquearDibujoPlano: boolean,
+  ajusteCompartido?: AjusteCompartido2D,
+) {
+  const base = obtenerGeometriaHuecoEnSegmento(hab, pared, posicionCm, anchoCm, bloquearDibujoPlano);
+  const { seg, nx, ny } = base;
+  const off = ajusteCompartido?.offsetNormalCm ?? 0;
+  if (ajusteCompartido?.posVisCm !== undefined && ajusteCompartido?.anchoVisCm !== undefined) {
+    const p0 = ajusteCompartido.posVisCm;
+    const wVis = ajusteCompartido.anchoVisCm;
+    return {
+      seg,
+      nx,
+      ny,
+      anchoVisualCm: wVis,
+      x1: seg.x1 + seg.ux * p0 + nx * off,
+      y1: seg.y1 + seg.uy * p0 + ny * off,
+      x2: seg.x1 + seg.ux * (p0 + wVis) + nx * off,
+      y2: seg.y1 + seg.uy * (p0 + wVis) + ny * off,
+    };
+  }
+  return {
+    seg,
+    nx,
+    ny,
+    anchoVisualCm: base.anchoVisualCm,
+    x1: base.x1 + nx * off,
+    y1: base.y1 + ny * off,
+    x2: base.x2 + nx * off,
+    y2: base.y2 + ny * off,
+  };
+}
+
 function renderApertura2D(
   hab: Habitacion,
   pared: IdPared,
@@ -281,13 +344,15 @@ function renderApertura2D(
   destacada: boolean,
   arrastrando: boolean,
   bloquearDibujoPlano: boolean,
+  ajusteCompartido?: AjusteCompartido2D,
 ) {
-  const { x1, y1, x2, y2, nx, ny, anchoVisualCm } = obtenerGeometriaHuecoEnSegmento(
+  const { x1, y1, x2, y2, nx, ny, anchoVisualCm } = calcularCoordsHueco2D(
     hab,
     pared,
     posicionCm,
     anchoCm,
     bloquearDibujoPlano,
+    ajusteCompartido,
   );
   const w = anchoVisualCm;
   const dirSign = config.sentidoApertura === 'exterior' ? -1 : 1;
@@ -298,10 +363,11 @@ function renderApertura2D(
   });
 
   const frameColor = arrastrando ? '#0369a1' : '#0284c7';
+  const grosorCorte = Math.max(11, ajusteCompartido?.grosorCorteCm ?? 11);
 
   return (
     <g pointerEvents="none">
-      <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#ffffff" strokeWidth={11} />
+      <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#ffffff" strokeWidth={grosorCorte} />
       {destacada && (
         <line
           x1={x1}
@@ -309,7 +375,7 @@ function renderApertura2D(
           x2={x2}
           y2={y2}
           stroke={arrastrando ? '#0284c7' : '#38bdf8'}
-          strokeWidth={arrastrando ? 15 : 11}
+          strokeWidth={arrastrando ? Math.max(15, grosorCorte + 4) : Math.max(11, grosorCorte)}
           opacity={arrastrando ? 0.36 : 0.22}
         />
       )}
@@ -437,6 +503,7 @@ function renderPuertaVisual(
   destacada: boolean,
   arrastrando: boolean,
   bloquearDibujoPlano: boolean,
+  ajusteCompartido?: AjusteCompartido2D,
 ) {
   const ap = resolverAperturaPuerta(p);
   return renderApertura2D(
@@ -449,6 +516,7 @@ function renderPuertaVisual(
     destacada,
     arrastrando,
     bloquearDibujoPlano,
+    ajusteCompartido,
   );
 }
 
@@ -458,6 +526,7 @@ function renderVentanaVisual(
   destacada: boolean,
   arrastrando: boolean,
   bloquearDibujoPlano: boolean,
+  ajusteCompartido?: AjusteCompartido2D,
 ) {
   const ap = resolverAperturaVentana(v);
   return renderApertura2D(
@@ -470,6 +539,7 @@ function renderVentanaVisual(
     destacada,
     arrastrando,
     bloquearDibujoPlano,
+    ajusteCompartido,
   );
 }
 
@@ -1572,6 +1642,112 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     [planta.habitaciones, habitacionSeleccionadaId],
   );
 
+  const paredesCompartidas = useMemo(
+    () => detectarParedesCompartidas(planta.habitaciones, bloquearDibujoPlano),
+    [planta.habitaciones, bloquearDibujoPlano],
+  );
+
+  const huecosEfectivosPorHab = useMemo(() => {
+    const mapa = new Map<
+      string,
+      { puertas: PuertaEfectiva[]; ventanas: VentanaEfectiva[] }
+    >();
+    for (const h of planta.habitaciones) {
+      mapa.set(
+        h.id,
+        obtenerHuecosEfectivosHabitacion(
+          h,
+          planta.habitaciones,
+          paredesCompartidas,
+          bloquearDibujoPlano,
+        ),
+      );
+    }
+    return mapa;
+  }, [planta.habitaciones, paredesCompartidas, bloquearDibujoPlano]);
+
+  const idsOrigenEnSeleccionada = useMemo(() => {
+    const set = new Set<string>();
+    if (!habitacionSeleccionada) return set;
+    const ef = huecosEfectivosPorHab.get(habitacionSeleccionada.id);
+    if (!ef) return set;
+    for (const p of ef.puertas) {
+      if (p.esCompartida) set.add(`${p.habitacionOrigenId}:${p.huecoOrigenId}`);
+    }
+    for (const v of ef.ventanas) {
+      if (v.esCompartida) set.add(`${v.habitacionOrigenId}:${v.huecoOrigenId}`);
+    }
+    return set;
+  }, [habitacionSeleccionada, huecosEfectivosPorHab]);
+
+  const actualizarHuecoOrigenDesdeVecina = useCallback(
+    (
+      tipo: 'puerta' | 'ventana',
+      habOrigenId: string,
+      huecoOrigenId: string,
+      paredOrigen: IdPared,
+      paredVecina: IdPared,
+      posVecinaReal: number,
+      anchoReal: number,
+    ) => {
+      if (!habitacionSeleccionada) return;
+      const habOrigen = planta.habitaciones.find((h) => h.id === habOrigenId);
+      if (!habOrigen) return;
+      const match = obtenerParedesCompartidasDePared(
+        habOrigen.id,
+        paredOrigen,
+        paredesCompartidas,
+      ).find(
+        (m) => m.vecinaId === habitacionSeleccionada.id && m.paredVecina === paredVecina,
+      );
+      if (!match) return;
+
+      const nuevaPosOrigen = convertirPosicionVecinaAOrigen(
+        habOrigen,
+        paredOrigen,
+        habitacionSeleccionada,
+        paredVecina,
+        posVecinaReal,
+        anchoReal,
+        match,
+        bloquearDibujoPlano,
+      );
+
+      if (tipo === 'puerta') {
+        const actual = habOrigen.puertas.find((p) => p.id === huecoOrigenId);
+        if (actual && (actual.posicionCm !== nuevaPosOrigen || actual.anchoCm !== anchoReal)) {
+          onActualizarHabitacion({
+            ...habOrigen,
+            puertas: habOrigen.puertas.map((p) =>
+              p.id === huecoOrigenId
+                ? { ...p, posicionCm: nuevaPosOrigen, anchoCm: anchoReal }
+                : p,
+            ),
+          });
+        }
+      } else {
+        const actual = habOrigen.ventanas.find((v) => v.id === huecoOrigenId);
+        if (actual && (actual.posicionCm !== nuevaPosOrigen || actual.anchoCm !== anchoReal)) {
+          onActualizarHabitacion({
+            ...habOrigen,
+            ventanas: habOrigen.ventanas.map((v) =>
+              v.id === huecoOrigenId
+                ? { ...v, posicionCm: nuevaPosOrigen, anchoCm: anchoReal }
+                : v,
+            ),
+          });
+        }
+      }
+    },
+    [
+      habitacionSeleccionada,
+      planta.habitaciones,
+      paredesCompartidas,
+      bloquearDibujoPlano,
+      onActualizarHabitacion,
+    ],
+  );
+
   // --- PRIORIDADES 0 y 1: Redimensionado y arrastre de elementos de la habitación seleccionada ---
   const dragHuecoRef = useRef<DragHuecoState | null>(null);
   const resizeHuecoRef = useRef<ResizeHueco2DState | null>(null);
@@ -1598,6 +1774,12 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     posicionCm: number,
     anchoCm: number,
     altoCm: number,
+    metaCompartida?: {
+      esCompartida: true;
+      habitacionOrigenId: string;
+      huecoOrigenId: string;
+      paredOrigen: IdPared;
+    },
   ) => {
     if (!habitacionSeleccionada) return;
     e.stopPropagation();
@@ -1613,6 +1795,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       paredActual: pared,
       anchoCm,
       altoCm,
+      ...(metaCompartida ?? {}),
     };
     setArrastrandoHuecoId(id);
 
@@ -1642,6 +1825,44 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
 
     const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
     if (!pt) return;
+
+    if (drag.esCompartida && drag.habitacionOrigenId && drag.huecoOrigenId && drag.paredOrigen) {
+      // Mantener el arrastre de huecos compartidos sobre la propia pared compartida
+      const segVecina = obtenerSegmentoParedPorId(
+        habitacionSeleccionada,
+        drag.paredActual,
+        bloquearDibujoPlano,
+      );
+      const factor = segVecina.longitudCm / Math.max(1, longitudParedCm(habitacionSeleccionada, drag.paredActual));
+      const centroVis = (pt.x - segVecina.x1) * segVecina.ux + (pt.y - segVecina.y1) * segVecina.uy;
+      const centroReal = factor > 0 ? centroVis / factor : centroVis;
+      const wallLen = longitudParedCm(habitacionSeleccionada, drag.paredActual);
+      const maxPos = Math.max(0, wallLen - drag.anchoCm);
+      const posVecina = Math.max(
+        0,
+        Math.min(Math.round(maxPos), Math.round(centroReal - drag.anchoCm / 2)),
+      );
+      const der = Math.max(0, Math.round(wallLen - posVecina - drag.anchoCm));
+
+      actualizarHuecoOrigenDesdeVecina(
+        drag.tipo,
+        drag.habitacionOrigenId,
+        drag.huecoOrigenId,
+        drag.paredOrigen,
+        drag.paredActual,
+        posVecina,
+        drag.anchoCm,
+      );
+
+      const centro = puntoEnSegmento(segVecina, (posVecina + drag.anchoCm / 2) * factor);
+      actualizarTooltipDesdeSvg(centro.x, centro.y, {
+        modo: 'mover',
+        izqCm: posVecina,
+        derCm: der,
+        pared: drag.paredActual,
+      });
+      return;
+    }
 
     const proy = proyectarHuecoEnParedes(
       habitacionSeleccionada,
@@ -1733,6 +1954,12 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     posInicial: number,
     anchoInicial: number,
     altoCm: number,
+    metaCompartida?: {
+      esCompartida: true;
+      habitacionOrigenId: string;
+      huecoOrigenId: string;
+      paredOrigen: IdPared;
+    },
   ) => {
     if (!habitacionSeleccionada) return;
     e.stopPropagation();
@@ -1749,6 +1976,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       altoCm,
       minW: tipo === 'puerta' ? 40 : 30,
       pointerId: e.pointerId,
+      ...(metaCompartida ?? {}),
     };
     setArrastrandoHuecoId(id);
 
@@ -1789,7 +2017,17 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       bloquearDibujoPlano,
     );
 
-    if (rs.tipo === 'puerta') {
+    if (rs.esCompartida && rs.habitacionOrigenId && rs.huecoOrigenId && rs.paredOrigen) {
+      actualizarHuecoOrigenDesdeVecina(
+        rs.tipo,
+        rs.habitacionOrigenId,
+        rs.huecoOrigenId,
+        rs.paredOrigen,
+        rs.pared,
+        res.posicionCm,
+        res.anchoCm,
+      );
+    } else if (rs.tipo === 'puerta') {
       onActualizarHabitacion({
         ...habitacionSeleccionada,
         puertas: habitacionSeleccionada.puertas.map((p) =>
@@ -1950,7 +2188,17 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     setArrastrandoMuebleId(m.id);
     setGuiasSnap({ x: null, y: null });
 
-    const conf = detectarConflictosMueble(hab, m);
+    const efDown = huecosEfectivosPorHab.get(hab.id);
+    const conf = detectarConflictosMueble(
+      hab,
+      m,
+      efDown
+        ? {
+            puertas: efDown.puertas.filter((p) => p.esCompartida),
+            ventanas: efDown.ventanas.filter((v) => v.esCompartida),
+          }
+        : undefined,
+    );
     const tipVis = puntoLocalRealAPlantaVisual(
       hab,
       m.xCm + m.anchoCm / 2,
@@ -2009,7 +2257,17 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     };
     onActualizarHabitacion(habActualizada);
 
-    const conf = detectarConflictosMueble(habActualizada, actualizado);
+    const efMove = huecosEfectivosPorHab.get(hab.id);
+    const conf = detectarConflictosMueble(
+      habActualizada,
+      actualizado,
+      efMove
+        ? {
+            puertas: efMove.puertas.filter((p) => p.esCompartida),
+            ventanas: efMove.ventanas.filter((v) => v.esCompartida),
+          }
+        : undefined,
+    );
     const tipVis = puntoLocalRealAPlantaVisual(
       hab,
       actualizado.xCm + actualizado.anchoCm / 2,
@@ -3059,7 +3317,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
             );
           })}
 
-          {/* 2. Muros perimetrales (4 o 6 segmentos sin ninguna línea interior en L) */}
+          {/* 2. Muros perimetrales (tramos no compartidos por habitación + tabiques compartidos unidos) */}
           {planta.habitaciones.map((hab) => {
             const seleccionada = hab.id === habitacionSeleccionadaId;
             const geomHab = getGeometriaVisualHabitacion(hab, bloquearDibujoPlano);
@@ -3072,9 +3330,24 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                     planta.habitaciones,
                     bloquearDibujoPlano,
                   );
+                  const compartidasSeg = obtenerParedesCompartidasDePared(
+                    hab.id,
+                    seg.id,
+                    paredesCompartidas,
+                  );
+                  const intervalosCompartidos = compartidasSeg.flatMap((ori) =>
+                    ori.tramosSolidosPropios.map((t) => ({
+                      inicioCm: t.inicioPropioVisCm,
+                      finCm: t.finPropioVisCm,
+                    })),
+                  );
+                  const solidosNoCompartidos = restarIntervalos(
+                    segPared.solidos,
+                    intervalosCompartidos,
+                  );
                   return (
                     <g key={seg.id}>
-                      {segPared.solidos.map((tramo, i) => {
+                      {solidosNoCompartidos.map((tramo, i) => {
                         const p1 = puntoEnSegmento(seg, tramo.inicioCm);
                         const p2 = puntoEnSegmento(seg, tramo.finCm);
                         return (
@@ -3115,21 +3388,109 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
             );
           })}
 
-          {/* 3. Puertas y ventanas de habitaciones NO seleccionadas */}
+          {/* 2B. Pasada única de muros compartidos unidos (sin líneas dobles) */}
+          {paredesCompartidas.length > 0 && (
+            <g pointerEvents="none">
+              {paredesCompartidas.map((pc) => {
+                const algunaSel =
+                  pc.habAId === habitacionSeleccionadaId ||
+                  pc.habBId === habitacionSeleccionadaId;
+                const grosorBase = algunaSel ? 7.5 : 6.5;
+                const strokeWidth =
+                  pc.distanciaPerpCm > 2
+                    ? Math.max(grosorBase, Math.min(pc.distanciaPerpCm + 1.5, 15))
+                    : grosorBase;
+                return pc.tramosSolidos.map((tr, i) => (
+                  <line
+                    key={`shared-wall-${pc.id}-${i}`}
+                    x1={tr.lineaMedia.x1}
+                    y1={tr.lineaMedia.y1}
+                    x2={tr.lineaMedia.x2}
+                    y2={tr.lineaMedia.y2}
+                    stroke={algunaSel ? '#0f172a' : '#334155'}
+                    strokeWidth={strokeWidth}
+                    strokeLinecap="square"
+                  />
+                ));
+              })}
+            </g>
+          )}
+
+          {/* 3. Puertas y ventanas de habitaciones NO seleccionadas (un único símbolo por hueco compartido) */}
           {planta.habitaciones
             .filter((hab) => hab.id !== habitacionSeleccionadaId)
             .map((hab) => (
               <g key={`openings-bg-${hab.id}`} pointerEvents="none">
-                {hab.ventanas.map((v) => (
-                  <g key={v.id}>
-                    {renderVentanaVisual(hab, v, false, false, bloquearDibujoPlano)}
-                  </g>
-                ))}
-                {hab.puertas.map((p) => (
-                  <g key={p.id}>
-                    {renderPuertaVisual(hab, p, false, false, bloquearDibujoPlano)}
-                  </g>
-                ))}
+                {hab.ventanas.map((v) => {
+                  if (idsOrigenEnSeleccionada.has(`${hab.id}:${v.id}`)) return null;
+                  if (
+                    esHuecoNativoDuplicadoSecundario(
+                      hab,
+                      'ventana',
+                      v,
+                      planta.habitaciones,
+                      paredesCompartidas,
+                      bloquearDibujoPlano,
+                      habitacionSeleccionadaId,
+                    )
+                  ) {
+                    return null;
+                  }
+                  const match = huecoEnTramoCompartido(
+                    hab,
+                    v.pared,
+                    v.posicionCm,
+                    v.anchoCm,
+                    paredesCompartidas,
+                    bloquearDibujoPlano,
+                  );
+                  const ajuste: AjusteCompartido2D | undefined = match
+                    ? {
+                        offsetNormalCm: -match.separacionExteriorCm / 2,
+                        grosorCorteCm: Math.max(11, match.distanciaPerpCm + 4),
+                      }
+                    : undefined;
+                  return (
+                    <g key={v.id}>
+                      {renderVentanaVisual(hab, v, false, false, bloquearDibujoPlano, ajuste)}
+                    </g>
+                  );
+                })}
+                {hab.puertas.map((p) => {
+                  if (idsOrigenEnSeleccionada.has(`${hab.id}:${p.id}`)) return null;
+                  if (
+                    esHuecoNativoDuplicadoSecundario(
+                      hab,
+                      'puerta',
+                      p,
+                      planta.habitaciones,
+                      paredesCompartidas,
+                      bloquearDibujoPlano,
+                      habitacionSeleccionadaId,
+                    )
+                  ) {
+                    return null;
+                  }
+                  const match = huecoEnTramoCompartido(
+                    hab,
+                    p.pared,
+                    p.posicionCm,
+                    p.anchoCm,
+                    paredesCompartidas,
+                    bloquearDibujoPlano,
+                  );
+                  const ajuste: AjusteCompartido2D | undefined = match
+                    ? {
+                        offsetNormalCm: -match.separacionExteriorCm / 2,
+                        grosorCorteCm: Math.max(11, match.distanciaPerpCm + 4),
+                      }
+                    : undefined;
+                  return (
+                    <g key={p.id}>
+                      {renderPuertaVisual(hab, p, false, false, bloquearDibujoPlano, ajuste)}
+                    </g>
+                  );
+                })}
               </g>
             ))}
 
@@ -3360,7 +3721,17 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                     elementoSeleccionado?.habitacionId === hab.id &&
                     elementoSeleccionado.tipo === 'mueble' &&
                     elementoSeleccionado.id === m.id;
-                  const conf = detectarConflictosMueble(hab, m);
+                  const efM = huecosEfectivosPorHab.get(hab.id);
+                  const conf = detectarConflictosMueble(
+                    hab,
+                    m,
+                    efM
+                      ? {
+                          puertas: efM.puertas.filter((p) => p.esCompartida),
+                          ventanas: efM.ventanas.filter((v) => v.esCompartida),
+                        }
+                      : undefined,
+                  );
                   const hayConflicto = conf.fueraDeHabitacion || conf.invadeBarrido;
                   const dragging = arrastrandoMuebleId === m.id;
                   return (
@@ -3541,19 +3912,65 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                 );
               })}
 
-              {habitacionSeleccionada.ventanas.map((v) => {
+              {(huecosEfectivosPorHab.get(habitacionSeleccionada.id)?.ventanas ?? []).map((v) => {
+                if (
+                  !v.esCompartida &&
+                  esHuecoNativoDuplicadoSecundario(
+                    habitacionSeleccionada,
+                    'ventana',
+                    v,
+                    planta.habitaciones,
+                    paredesCompartidas,
+                    bloquearDibujoPlano,
+                    habitacionSeleccionadaId,
+                  )
+                ) {
+                  return null;
+                }
                 const arrastrando = arrastrandoHuecoId === v.id;
                 const sel =
                   elementoSeleccionado?.habitacionId === habitacionSeleccionada.id &&
                   elementoSeleccionado.tipo === 'ventana' &&
                   elementoSeleccionado.id === v.id;
-                const { seg, x1, y1, x2, y2 } = obtenerGeometriaHuecoEnSegmento(
+                const match = v.esCompartida
+                  ? obtenerParedesCompartidasDePared(
+                      habitacionSeleccionada.id,
+                      v.pared,
+                      paredesCompartidas,
+                    ).find((m) => m.compartida.id === v.paredCompartidaId) ?? null
+                  : huecoEnTramoCompartido(
+                      habitacionSeleccionada,
+                      v.pared,
+                      v.posicionCm,
+                      v.anchoCm,
+                      paredesCompartidas,
+                      bloquearDibujoPlano,
+                    );
+                const ajuste: AjusteCompartido2D | undefined = match
+                  ? {
+                      offsetNormalCm: -match.separacionExteriorCm / 2,
+                      grosorCorteCm: Math.max(11, match.distanciaPerpCm + 4),
+                      ...(v.esCompartida
+                        ? { posVisCm: v.posicionVisualCm, anchoVisCm: v.anchoVisualCm }
+                        : {}),
+                    }
+                  : undefined;
+                const { seg, x1, y1, x2, y2 } = calcularCoordsHueco2D(
                   habitacionSeleccionada,
                   v.pared,
                   v.posicionCm,
                   v.anchoCm,
                   bloquearDibujoPlano,
+                  ajuste,
                 );
+                const metaComp = v.esCompartida
+                  ? {
+                      esCompartida: true as const,
+                      habitacionOrigenId: v.habitacionOrigenId,
+                      huecoOrigenId: v.huecoOrigenId,
+                      paredOrigen: v.paredOrigen,
+                    }
+                  : undefined;
                 const cursorResize = Math.abs(seg.ux) > 0.5 ? 'ew-resize' : 'ns-resize';
                 return (
                   <g key={`drag-v-${v.id}`}>
@@ -3568,6 +3985,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                           v.posicionCm,
                           v.anchoCm,
                           v.altoCm,
+                          metaComp,
                         )
                       }
                       onPointerMove={handleHuecoPointerMove}
@@ -3580,6 +3998,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                         true,
                         arrastrando || sel,
                         bloquearDibujoPlano,
+                        ajuste,
                       )}
                       <line
                         x1={x1}
@@ -3612,6 +4031,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                                 v.posicionCm,
                                 v.anchoCm,
                                 v.altoCm,
+                                metaComp,
                               )
                             }
                             onPointerMove={handleResizeHuecoMove}
@@ -3636,19 +4056,65 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                 );
               })}
 
-              {habitacionSeleccionada.puertas.map((p) => {
+              {(huecosEfectivosPorHab.get(habitacionSeleccionada.id)?.puertas ?? []).map((p) => {
+                if (
+                  !p.esCompartida &&
+                  esHuecoNativoDuplicadoSecundario(
+                    habitacionSeleccionada,
+                    'puerta',
+                    p,
+                    planta.habitaciones,
+                    paredesCompartidas,
+                    bloquearDibujoPlano,
+                    habitacionSeleccionadaId,
+                  )
+                ) {
+                  return null;
+                }
                 const arrastrando = arrastrandoHuecoId === p.id;
                 const sel =
                   elementoSeleccionado?.habitacionId === habitacionSeleccionada.id &&
                   elementoSeleccionado.tipo === 'puerta' &&
                   elementoSeleccionado.id === p.id;
-                const { seg, x1, y1, x2, y2 } = obtenerGeometriaHuecoEnSegmento(
+                const match = p.esCompartida
+                  ? obtenerParedesCompartidasDePared(
+                      habitacionSeleccionada.id,
+                      p.pared,
+                      paredesCompartidas,
+                    ).find((m) => m.compartida.id === p.paredCompartidaId) ?? null
+                  : huecoEnTramoCompartido(
+                      habitacionSeleccionada,
+                      p.pared,
+                      p.posicionCm,
+                      p.anchoCm,
+                      paredesCompartidas,
+                      bloquearDibujoPlano,
+                    );
+                const ajuste: AjusteCompartido2D | undefined = match
+                  ? {
+                      offsetNormalCm: -match.separacionExteriorCm / 2,
+                      grosorCorteCm: Math.max(11, match.distanciaPerpCm + 4),
+                      ...(p.esCompartida
+                        ? { posVisCm: p.posicionVisualCm, anchoVisCm: p.anchoVisualCm }
+                        : {}),
+                    }
+                  : undefined;
+                const { seg, x1, y1, x2, y2 } = calcularCoordsHueco2D(
                   habitacionSeleccionada,
                   p.pared,
                   p.posicionCm,
                   p.anchoCm,
                   bloquearDibujoPlano,
+                  ajuste,
                 );
+                const metaComp = p.esCompartida
+                  ? {
+                      esCompartida: true as const,
+                      habitacionOrigenId: p.habitacionOrigenId,
+                      huecoOrigenId: p.huecoOrigenId,
+                      paredOrigen: p.paredOrigen,
+                    }
+                  : undefined;
                 const cursorResize = Math.abs(seg.ux) > 0.5 ? 'ew-resize' : 'ns-resize';
                 return (
                   <g key={`drag-p-${p.id}`}>
@@ -3663,6 +4129,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                           p.posicionCm,
                           p.anchoCm,
                           p.altoCm,
+                          metaComp,
                         )
                       }
                       onPointerMove={handleHuecoPointerMove}
@@ -3675,6 +4142,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                         true,
                         arrastrando || sel,
                         bloquearDibujoPlano,
+                        ajuste,
                       )}
                       <line
                         x1={x1}
@@ -3707,6 +4175,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                                 p.posicionCm,
                                 p.anchoCm,
                                 p.altoCm,
+                                metaComp,
                               )
                             }
                             onPointerMove={handleResizeHuecoMove}

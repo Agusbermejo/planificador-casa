@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignHorizontalJustifyCenter,
   AlertTriangle,
@@ -97,6 +97,17 @@ import {
   detectarConflictosMueble,
 } from '../utils/muebles';
 import { OpcionesDivisionHabitacion } from '../utils/dividirHabitacion';
+import {
+  PuertaReflejada,
+  VentanaReflejada,
+  convertirPosicionVecinaAOrigen,
+  detectarParedesCompartidas,
+  espejarConfigAperturaPuerta,
+  espejarConfigAperturaVentana,
+  huecoEnTramoCompartido,
+  obtenerHuecosEfectivosHabitacion,
+  obtenerParedesCompartidasDePared,
+} from '../utils/paredesCompartidas';
 import { generarId } from '../utils/storage';
 import { DividirHabitacionModal } from './DividirHabitacionModal';
 
@@ -716,6 +727,176 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
   const patchHab = (parcial: Partial<Habitacion>) => {
     if (!habitacion) return;
     onActualizarHabitacion(construirHabitacionEditada(habitacion, parcial));
+  };
+
+  const paredesCompartidas = useMemo(
+    () => detectarParedesCompartidas(planta.habitaciones, bloquearDibujoPlano),
+    [planta.habitaciones, bloquearDibujoPlano],
+  );
+
+  const huecosEfectivos = useMemo(() => {
+    if (!habitacion) return { puertas: [], ventanas: [] };
+    return obtenerHuecosEfectivosHabitacion(
+      habitacion,
+      planta.habitaciones,
+      paredesCompartidas,
+      bloquearDibujoPlano,
+    );
+  }, [habitacion, planta.habitaciones, paredesCompartidas, bloquearDibujoPlano]);
+
+  const puertasReflejadas = useMemo(
+    () => huecosEfectivos.puertas.filter((p): p is PuertaReflejada => p.esCompartida === true),
+    [huecosEfectivos.puertas],
+  );
+
+  const ventanasReflejadas = useMemo(
+    () => huecosEfectivos.ventanas.filter((v): v is VentanaReflejada => v.esCompartida === true),
+    [huecosEfectivos.ventanas],
+  );
+
+  const actualizarPuertaReflejada = (
+    ref: PuertaReflejada,
+    parcialVecina: Partial<Puerta>,
+  ) => {
+    if (!habitacion) return;
+    const habOrigen = planta.habitaciones.find((h) => h.id === ref.habitacionOrigenId);
+    if (!habOrigen) return;
+    const actualOrigen = habOrigen.puertas.find((p) => p.id === ref.huecoOrigenId);
+    if (!actualOrigen) return;
+
+    const nextOrigen: Partial<Puerta> = {};
+    if (parcialVecina.compartirConContigua !== undefined) {
+      nextOrigen.compartirConContigua = parcialVecina.compartirConContigua;
+    }
+    if (parcialVecina.altoCm !== undefined) {
+      nextOrigen.altoCm = parcialVecina.altoCm;
+    }
+    const anchoFinal = parcialVecina.anchoCm ?? ref.anchoCm;
+    if (parcialVecina.anchoCm !== undefined) {
+      nextOrigen.anchoCm = parcialVecina.anchoCm;
+    }
+    if (parcialVecina.posicionCm !== undefined || parcialVecina.anchoCm !== undefined) {
+      const match = obtenerParedesCompartidasDePared(
+        habOrigen.id,
+        ref.paredOrigen,
+        paredesCompartidas,
+      ).find((m) => m.vecinaId === habitacion.id && m.paredVecina === ref.pared);
+      if (match) {
+        const posVecina = parcialVecina.posicionCm ?? ref.posicionCm;
+        nextOrigen.posicionCm = convertirPosicionVecinaAOrigen(
+          habOrigen,
+          ref.paredOrigen,
+          habitacion,
+          ref.pared,
+          posVecina,
+          anchoFinal,
+          match,
+          bloquearDibujoPlano,
+        );
+      }
+    }
+    if (
+      parcialVecina.tipoApertura !== undefined ||
+      parcialVecina.sentidoApertura !== undefined ||
+      parcialVecina.ladoBisagra !== undefined ||
+      parcialVecina.deslizamientoCorredera !== undefined
+    ) {
+      const combinadaVecina: Puerta = { ...ref, ...parcialVecina };
+      Object.assign(nextOrigen, espejarConfigAperturaPuerta(combinadaVecina));
+    }
+
+    onActualizarHabitacion({
+      ...habOrigen,
+      puertas: habOrigen.puertas.map((item) =>
+        item.id === ref.huecoOrigenId ? { ...item, ...nextOrigen } : item,
+      ),
+    });
+  };
+
+  const eliminarPuertaReflejada = (ref: PuertaReflejada) => {
+    const habOrigen = planta.habitaciones.find((h) => h.id === ref.habitacionOrigenId);
+    if (!habOrigen) return;
+    onActualizarHabitacion({
+      ...habOrigen,
+      puertas: habOrigen.puertas.filter((item) => item.id !== ref.huecoOrigenId),
+    });
+    if (elementoSeleccionado?.id === ref.id) {
+      onSeleccionarElemento?.(null);
+    }
+  };
+
+  const actualizarVentanaReflejada = (
+    ref: VentanaReflejada,
+    parcialVecina: Partial<Ventana>,
+  ) => {
+    if (!habitacion) return;
+    const habOrigen = planta.habitaciones.find((h) => h.id === ref.habitacionOrigenId);
+    if (!habOrigen) return;
+    const actualOrigen = habOrigen.ventanas.find((v) => v.id === ref.huecoOrigenId);
+    if (!actualOrigen) return;
+
+    const nextOrigen: Partial<Ventana> = {};
+    if (parcialVecina.compartirConContigua !== undefined) {
+      nextOrigen.compartirConContigua = parcialVecina.compartirConContigua;
+    }
+    if (parcialVecina.altoCm !== undefined) {
+      nextOrigen.altoCm = parcialVecina.altoCm;
+    }
+    if (parcialVecina.alturaSueloCm !== undefined) {
+      nextOrigen.alturaSueloCm = parcialVecina.alturaSueloCm;
+    }
+    const anchoFinal = parcialVecina.anchoCm ?? ref.anchoCm;
+    if (parcialVecina.anchoCm !== undefined) {
+      nextOrigen.anchoCm = parcialVecina.anchoCm;
+    }
+    if (parcialVecina.posicionCm !== undefined || parcialVecina.anchoCm !== undefined) {
+      const match = obtenerParedesCompartidasDePared(
+        habOrigen.id,
+        ref.paredOrigen,
+        paredesCompartidas,
+      ).find((m) => m.vecinaId === habitacion.id && m.paredVecina === ref.pared);
+      if (match) {
+        const posVecina = parcialVecina.posicionCm ?? ref.posicionCm;
+        nextOrigen.posicionCm = convertirPosicionVecinaAOrigen(
+          habOrigen,
+          ref.paredOrigen,
+          habitacion,
+          ref.pared,
+          posVecina,
+          anchoFinal,
+          match,
+          bloquearDibujoPlano,
+        );
+      }
+    }
+    if (
+      parcialVecina.tipoApertura !== undefined ||
+      parcialVecina.sentidoApertura !== undefined ||
+      parcialVecina.ladoBisagra !== undefined ||
+      parcialVecina.deslizamientoCorredera !== undefined
+    ) {
+      const combinadaVecina: Ventana = { ...ref, ...parcialVecina };
+      Object.assign(nextOrigen, espejarConfigAperturaVentana(combinadaVecina));
+    }
+
+    onActualizarHabitacion({
+      ...habOrigen,
+      ventanas: habOrigen.ventanas.map((item) =>
+        item.id === ref.huecoOrigenId ? { ...item, ...nextOrigen } : item,
+      ),
+    });
+  };
+
+  const eliminarVentanaReflejada = (ref: VentanaReflejada) => {
+    const habOrigen = planta.habitaciones.find((h) => h.id === ref.habitacionOrigenId);
+    if (!habOrigen) return;
+    onActualizarHabitacion({
+      ...habOrigen,
+      ventanas: habOrigen.ventanas.filter((item) => item.id !== ref.huecoOrigenId),
+    });
+    if (elementoSeleccionado?.id === ref.id) {
+      onSeleccionarElemento?.(null);
+    }
   };
 
   const patchGeometriaDibujo = (parcialGd: Partial<GeometriaDibujoHabitacion>) => {
@@ -2148,68 +2329,284 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                   {/* 3. Puertas */}
                   <AccordionSection
                     title="Puertas"
-                    count={habitacion.puertas.length}
+                    count={huecosEfectivos.puertas.length}
                     icon={<DoorOpen className="h-4 w-4" />}
                     open={secciones.puertas}
                     onToggle={() => toggle('puertas')}
                     onAdd={addPuerta}
                   >
-                    {habitacion.puertas.length === 0 ? (
+                    {habitacion.puertas.length === 0 && puertasReflejadas.length === 0 ? (
                       <p className="text-xs text-slate-500">No hay puertas en esta habitación.</p>
                     ) : (
-                      habitacion.puertas.map((p, idx) => {
-                        const abierta = fichasAbiertas[p.id] ?? false;
-                        const updateP = (next: Partial<Puerta>) =>
-                          patchHab({
-                            puertas: habitacion.puertas.map((item, i) =>
-                              i === idx ? { ...item, ...next } : item,
-                            ),
-                          });
-                        const removeP = () =>
-                          patchHab({ puertas: habitacion.puertas.filter((_, i) => i !== idx) });
-                        return (
-                          <div
-                            key={p.id}
-                            ref={(el) => {
-                              itemRefs.current[p.id] = el;
-                            }}
-                            className={`space-y-2 rounded-xl border p-2.5 ${
-                              ultimoCreadoId === p.id
-                                ? 'border-sky-400 bg-sky-50/50 ring-2 ring-sky-400/30'
-                                : 'border-slate-200 bg-slate-50/70'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <button
-                                type="button"
-                                onClick={() => toggleFicha(p.id, 'puerta')}
-                                className="flex min-h-[34px] flex-1 items-center gap-1.5 text-left text-xs font-bold text-slate-800"
-                              >
-                                {abierta ? (
-                                  <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
-                                ) : (
-                                  <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
-                                )}
-                                <span>
-                                  Puerta #{idx + 1} · {labelSegId(p.pared)} ({p.anchoCm}×{p.altoCm})
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={removeP}
-                                className="flex h-8 w-8 items-center justify-center rounded-lg text-rose-600 hover:bg-rose-100"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
+                      <>
+                        {habitacion.puertas.map((p, idx) => {
+                          const abierta = fichasAbiertas[p.id] ?? false;
+                          const matchCompartida = huecoEnTramoCompartido(
+                            habitacion,
+                            p.pared,
+                            p.posicionCm,
+                            p.anchoCm,
+                            paredesCompartidas,
+                            bloquearDibujoPlano,
+                          );
+                          const updateP = (next: Partial<Puerta>) =>
+                            patchHab({
+                              puertas: habitacion.puertas.map((item, i) =>
+                                i === idx ? { ...item, ...next } : item,
+                              ),
+                            });
+                          const removeP = () =>
+                            patchHab({ puertas: habitacion.puertas.filter((_, i) => i !== idx) });
+                          return (
+                            <div
+                              key={p.id}
+                              ref={(el) => {
+                                itemRefs.current[p.id] = el;
+                              }}
+                              className={`space-y-2 rounded-xl border p-2.5 ${
+                                ultimoCreadoId === p.id
+                                  ? 'border-sky-400 bg-sky-50/50 ring-2 ring-sky-400/30'
+                                  : 'border-slate-200 bg-slate-50/70'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleFicha(p.id, 'puerta')}
+                                  className="flex min-h-[34px] flex-1 flex-wrap items-center gap-1.5 text-left text-xs font-bold text-slate-800"
+                                >
+                                  {abierta ? (
+                                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                                  ) : (
+                                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                                  )}
+                                  <span>
+                                    Puerta #{idx + 1} · {labelSegId(p.pared)} ({p.anchoCm}×{p.altoCm})
+                                  </span>
+                                  {matchCompartida && p.compartirConContigua !== false && (
+                                    <span className="rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                                      Compartida · {matchCompartida.vecinaNombre}
+                                    </span>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={removeP}
+                                  className="flex h-8 w-8 items-center justify-center rounded-lg text-rose-600 hover:bg-rose-100"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              </div>
+                              {abierta && (() => {
+                                const wallLen = longitudParedCm(habitacion, p.pared);
+                                const excede = p.anchoCm > wallLen;
+                                const distDerecha = redondearCm(
+                                  Math.max(0, wallLen - p.posicionCm - p.anchoCm),
+                                );
+                                const ap = resolverAperturaPuerta(p);
+                                return (
+                                  <div className="space-y-2">
+                                    {excede && (
+                                      <div className="flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] font-semibold text-rose-700">
+                                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                        <span>
+                                          El ancho de la puerta ({p.anchoCm} cm) supera la longitud de
+                                          la pared ({wallLen} cm).
+                                        </span>
+                                      </div>
+                                    )}
+                                    {matchCompartida && (
+                                      <label className="flex min-h-[38px] cursor-pointer items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-900 select-none">
+                                        <input
+                                          type="checkbox"
+                                          checked={p.compartirConContigua !== false}
+                                          onChange={(e) =>
+                                            updateP({ compartirConContigua: e.target.checked })
+                                          }
+                                          className="h-4 w-4 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+                                        />
+                                        <span>
+                                          Compartir con habitación contigua ({matchCompartida.vecinaNombre})
+                                        </span>
+                                      </label>
+                                    )}
+                                    <div className="grid grid-cols-2 gap-2">
+                                      <label className="col-span-2 flex flex-col gap-1">
+                                        <span className="text-[11px] font-semibold uppercase text-slate-500">
+                                          Pared
+                                        </span>
+                                        <select
+                                          value={p.pared}
+                                          onChange={(e) => {
+                                            const nuevaPared = e.target.value as IdPared;
+                                            const nuevaLen = longitudParedCm(habitacion, nuevaPared);
+                                            updateP({
+                                              pared: nuevaPared,
+                                              posicionCm: acotarPosicionHueco(
+                                                p.posicionCm,
+                                                p.anchoCm,
+                                                nuevaLen,
+                                              ),
+                                            });
+                                          }}
+                                          className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold"
+                                        >
+                                          {opcionesPared.map((op) => (
+                                            <option key={op.id} value={op.id}>
+                                              {op.label}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </label>
+                                      <AperturaControls
+                                        esVentana={false}
+                                        tipoApertura={ap.tipoApertura}
+                                        sentidoApertura={ap.sentidoApertura}
+                                        ladoBisagra={ap.ladoBisagra}
+                                        deslizamientoCorredera={ap.deslizamientoCorredera}
+                                        onChange={(next) => {
+                                          const tipoP = next.tipoApertura as TipoAperturaPuerta;
+                                          updateP({
+                                            tipoApertura: tipoP,
+                                            sentidoApertura: next.sentidoApertura,
+                                            ladoBisagra: next.ladoBisagra,
+                                            deslizamientoCorredera: next.deslizamientoCorredera,
+                                            apertura:
+                                              tipoP === 'corredera'
+                                                ? 'corredera'
+                                                : next.sentidoApertura,
+                                          });
+                                        }}
+                                      />
+                                      <DecimalField
+                                        label="Desde izquierda"
+                                        value={p.posicionCm}
+                                        min={0}
+                                        max={Math.max(0, wallLen - p.anchoCm)}
+                                        onChange={(valIzq) =>
+                                          updateP({
+                                            posicionCm: acotarPosicionHueco(
+                                              valIzq,
+                                              p.anchoCm,
+                                              wallLen,
+                                            ),
+                                          })
+                                        }
+                                      />
+                                      <DecimalField
+                                        label="Desde derecha"
+                                        value={distDerecha}
+                                        min={0}
+                                        max={Math.max(0, wallLen - p.anchoCm)}
+                                        onChange={(valDer) => {
+                                          const nuevaIzq = wallLen - p.anchoCm - valDer;
+                                          updateP({
+                                            posicionCm: acotarPosicionHueco(
+                                              nuevaIzq,
+                                              p.anchoCm,
+                                              wallLen,
+                                            ),
+                                          });
+                                        }}
+                                      />
+                                      <div className="col-span-2 flex items-center justify-between gap-2">
+                                        <span className="text-[11px] text-slate-500">
+                                          Pared: <strong>{wallLen} cm</strong>
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            updateP({
+                                              posicionCm: acotarPosicionHueco(
+                                                (wallLen - p.anchoCm) / 2,
+                                                p.anchoCm,
+                                                wallLen,
+                                              ),
+                                            })
+                                          }
+                                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1 text-xs font-bold text-sky-700 transition hover:bg-sky-100"
+                                        >
+                                          <AlignHorizontalJustifyCenter className="h-3.5 w-3.5" />
+                                          Centrar
+                                        </button>
+                                      </div>
+                                      <DecimalField
+                                        label="Ancho"
+                                        value={p.anchoCm}
+                                        min={30}
+                                        onChange={(nuevoAncho) =>
+                                          updateP({
+                                            anchoCm: nuevoAncho,
+                                            posicionCm: acotarPosicionHueco(
+                                              p.posicionCm,
+                                              nuevoAncho,
+                                              wallLen,
+                                            ),
+                                          })
+                                        }
+                                      />
+                                      <DecimalField
+                                        label="Alto"
+                                        value={p.altoCm}
+                                        min={100}
+                                        onChange={(v) => updateP({ altoCm: v })}
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </div>
-                            {abierta && (() => {
-                              const wallLen = longitudParedCm(habitacion, p.pared);
-                              const excede = p.anchoCm > wallLen;
-                              const distDerecha = redondearCm(
-                                Math.max(0, wallLen - p.posicionCm - p.anchoCm),
-                              );
-                              const ap = resolverAperturaPuerta(p);
-                              return (
+                          );
+                        })}
+
+                        {puertasReflejadas.map((p) => {
+                          const abierta = fichasAbiertas[p.id] ?? false;
+                          const wallLen = longitudParedCm(habitacion, p.pared);
+                          const excede = p.anchoCm > wallLen;
+                          const distDerecha = redondearCm(
+                            Math.max(0, wallLen - p.posicionCm - p.anchoCm),
+                          );
+                          const ap = resolverAperturaPuerta(p);
+                          return (
+                            <div
+                              key={p.id}
+                              ref={(el) => {
+                                itemRefs.current[p.id] = el;
+                              }}
+                              className={`space-y-2 rounded-xl border p-2.5 ${
+                                ultimoCreadoId === p.id
+                                  ? 'border-indigo-500 bg-indigo-50/90 ring-2 ring-indigo-400/35'
+                                  : 'border-indigo-200 bg-indigo-50/45'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleFicha(p.id, 'puerta')}
+                                  className="flex min-h-[34px] flex-1 flex-wrap items-center gap-1.5 text-left text-xs font-bold text-indigo-950"
+                                >
+                                  {abierta ? (
+                                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+                                  ) : (
+                                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+                                  )}
+                                  <span>
+                                    Puerta · {labelSegId(p.pared)} ({p.anchoCm}×{p.altoCm})
+                                  </span>
+                                  <span className="rounded-full border border-indigo-200 bg-white px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                                    Compartida con {p.habitacionOrigenNombre}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => eliminarPuertaReflejada(p)}
+                                  title="Eliminar puerta en ambas habitaciones"
+                                  className="flex h-8 w-8 items-center justify-center rounded-lg text-rose-600 hover:bg-rose-100"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              </div>
+                              {abierta && (
                                 <div className="space-y-2">
                                   {excede && (
                                     <div className="flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] font-semibold text-rose-700">
@@ -2220,34 +2617,29 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                       </span>
                                     </div>
                                   )}
-                                  <div className="grid grid-cols-2 gap-2">
-                                    <label className="col-span-2 flex flex-col gap-1">
-                                      <span className="text-[11px] font-semibold uppercase text-slate-500">
-                                        Pared
-                                      </span>
-                                      <select
-                                        value={p.pared}
-                                        onChange={(e) => {
-                                          const nuevaPared = e.target.value as IdPared;
-                                          const nuevaLen = longitudParedCm(habitacion, nuevaPared);
-                                          updateP({
-                                            pared: nuevaPared,
-                                            posicionCm: acotarPosicionHueco(
-                                              p.posicionCm,
-                                              p.anchoCm,
-                                              nuevaLen,
-                                            ),
-                                          });
-                                        }}
-                                        className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold"
-                                      >
-                                        {opcionesPared.map((op) => (
-                                          <option key={op.id} value={op.id}>
-                                            {op.label}
-                                          </option>
-                                        ))}
-                                      </select>
+                                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-white/80 px-2.5 py-1.5">
+                                    <label className="flex cursor-pointer items-center gap-2 text-[11px] font-semibold text-indigo-900 select-none">
+                                      <input
+                                        type="checkbox"
+                                        checked={p.compartirConContigua !== false}
+                                        onChange={(e) =>
+                                          actualizarPuertaReflejada(p, {
+                                            compartirConContigua: e.target.checked,
+                                          })
+                                        }
+                                        className="h-4 w-4 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+                                      />
+                                      <span>Compartir con habitación contigua</span>
                                     </label>
+                                    <button
+                                      type="button"
+                                      onClick={() => onSeleccionarHabitacion(p.habitacionOrigenId)}
+                                      className="rounded-md bg-indigo-100 px-2 py-1 text-[10px] font-bold text-indigo-800 hover:bg-indigo-200"
+                                    >
+                                      Ir a {p.habitacionOrigenNombre}
+                                    </button>
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-2">
                                     <AperturaControls
                                       esVentana={false}
                                       tipoApertura={ap.tipoApertura}
@@ -2256,7 +2648,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                       deslizamientoCorredera={ap.deslizamientoCorredera}
                                       onChange={(next) => {
                                         const tipoP = next.tipoApertura as TipoAperturaPuerta;
-                                        updateP({
+                                        actualizarPuertaReflejada(p, {
                                           tipoApertura: tipoP,
                                           sentidoApertura: next.sentidoApertura,
                                           ladoBisagra: next.ladoBisagra,
@@ -2274,7 +2666,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                       min={0}
                                       max={Math.max(0, wallLen - p.anchoCm)}
                                       onChange={(valIzq) =>
-                                        updateP({
+                                        actualizarPuertaReflejada(p, {
                                           posicionCm: acotarPosicionHueco(
                                             valIzq,
                                             p.anchoCm,
@@ -2290,7 +2682,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                       max={Math.max(0, wallLen - p.anchoCm)}
                                       onChange={(valDer) => {
                                         const nuevaIzq = wallLen - p.anchoCm - valDer;
-                                        updateP({
+                                        actualizarPuertaReflejada(p, {
                                           posicionCm: acotarPosicionHueco(
                                             nuevaIzq,
                                             p.anchoCm,
@@ -2306,7 +2698,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                       <button
                                         type="button"
                                         onClick={() =>
-                                          updateP({
+                                          actualizarPuertaReflejada(p, {
                                             posicionCm: acotarPosicionHueco(
                                               (wallLen - p.anchoCm) / 2,
                                               p.anchoCm,
@@ -2314,7 +2706,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                             ),
                                           })
                                         }
-                                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1 text-xs font-bold text-sky-700 transition hover:bg-sky-100"
+                                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-3 py-1 text-xs font-bold text-indigo-700 transition hover:bg-indigo-100"
                                       >
                                         <AlignHorizontalJustifyCenter className="h-3.5 w-3.5" />
                                         Centrar
@@ -2325,7 +2717,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                       value={p.anchoCm}
                                       min={30}
                                       onChange={(nuevoAncho) =>
-                                        updateP({
+                                        actualizarPuertaReflejada(p, {
                                           anchoCm: nuevoAncho,
                                           posicionCm: acotarPosicionHueco(
                                             p.posicionCm,
@@ -2339,83 +2731,300 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                       label="Alto"
                                       value={p.altoCm}
                                       min={100}
-                                      onChange={(v) => updateP({ altoCm: v })}
+                                      onChange={(val) => actualizarPuertaReflejada(p, { altoCm: val })}
                                     />
                                   </div>
                                 </div>
-                              );
-                            })()}
-                          </div>
-                        );
-                      })
+                              )}
+                            </div>
+                          );
+                        })}
+                      </>
                     )}
                   </AccordionSection>
 
                   {/* 4. Ventanas */}
                   <AccordionSection
                     title="Ventanas"
-                    count={habitacion.ventanas.length}
+                    count={huecosEfectivos.ventanas.length}
                     icon={<Square className="h-4 w-4" />}
                     open={secciones.ventanas}
                     onToggle={() => toggle('ventanas')}
                     onAdd={addVentana}
                   >
-                    {habitacion.ventanas.length === 0 ? (
+                    {habitacion.ventanas.length === 0 && ventanasReflejadas.length === 0 ? (
                       <p className="text-xs text-slate-500">No hay ventanas en esta habitación.</p>
                     ) : (
-                      habitacion.ventanas.map((v, idx) => {
-                        const abierta = fichasAbiertas[v.id] ?? false;
-                        const updateV = (next: Partial<Ventana>) =>
-                          patchHab({
-                            ventanas: habitacion.ventanas.map((item, i) =>
-                              i === idx ? { ...item, ...next } : item,
-                            ),
-                          });
-                        const removeV = () =>
-                          patchHab({ ventanas: habitacion.ventanas.filter((_, i) => i !== idx) });
-                        return (
-                          <div
-                            key={v.id}
-                            ref={(el) => {
-                              itemRefs.current[v.id] = el;
-                            }}
-                            className={`space-y-2 rounded-xl border p-2.5 ${
-                              ultimoCreadoId === v.id
-                                ? 'border-sky-500 bg-sky-50/80 ring-2 ring-sky-400/30'
-                                : 'border-sky-200 bg-sky-50/40'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <button
-                                type="button"
-                                onClick={() => toggleFicha(v.id, 'ventana')}
-                                className="flex min-h-[34px] flex-1 items-center gap-1.5 text-left text-xs font-bold text-slate-800"
-                              >
-                                {abierta ? (
-                                  <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
-                                ) : (
-                                  <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
-                                )}
-                                <span>
-                                  Ventana #{idx + 1} · {labelSegId(v.pared)} ({v.anchoCm}×{v.altoCm})
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={removeV}
-                                className="flex h-8 w-8 items-center justify-center rounded-lg text-rose-600 hover:bg-rose-100"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
+                      <>
+                        {habitacion.ventanas.map((v, idx) => {
+                          const abierta = fichasAbiertas[v.id] ?? false;
+                          const matchCompartida = huecoEnTramoCompartido(
+                            habitacion,
+                            v.pared,
+                            v.posicionCm,
+                            v.anchoCm,
+                            paredesCompartidas,
+                            bloquearDibujoPlano,
+                          );
+                          const updateV = (next: Partial<Ventana>) =>
+                            patchHab({
+                              ventanas: habitacion.ventanas.map((item, i) =>
+                                i === idx ? { ...item, ...next } : item,
+                              ),
+                            });
+                          const removeV = () =>
+                            patchHab({ ventanas: habitacion.ventanas.filter((_, i) => i !== idx) });
+                          return (
+                            <div
+                              key={v.id}
+                              ref={(el) => {
+                                itemRefs.current[v.id] = el;
+                              }}
+                              className={`space-y-2 rounded-xl border p-2.5 ${
+                                ultimoCreadoId === v.id
+                                  ? 'border-sky-500 bg-sky-50/80 ring-2 ring-sky-400/30'
+                                  : 'border-sky-200 bg-sky-50/40'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleFicha(v.id, 'ventana')}
+                                  className="flex min-h-[34px] flex-1 flex-wrap items-center gap-1.5 text-left text-xs font-bold text-slate-800"
+                                >
+                                  {abierta ? (
+                                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                                  ) : (
+                                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                                  )}
+                                  <span>
+                                    Ventana #{idx + 1} · {labelSegId(v.pared)} ({v.anchoCm}×{v.altoCm})
+                                  </span>
+                                  {matchCompartida && v.compartirConContigua !== false && (
+                                    <span className="rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                                      Compartida · {matchCompartida.vecinaNombre}
+                                    </span>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={removeV}
+                                  className="flex h-8 w-8 items-center justify-center rounded-lg text-rose-600 hover:bg-rose-100"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              </div>
+                              {abierta && (() => {
+                                const wallLen = longitudParedCm(habitacion, v.pared);
+                                const excede = v.anchoCm > wallLen;
+                                const distDerecha = redondearCm(
+                                  Math.max(0, wallLen - v.posicionCm - v.anchoCm),
+                                );
+                                const ap = resolverAperturaVentana(v);
+                                return (
+                                  <div className="space-y-2">
+                                    {excede && (
+                                      <div className="flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] font-semibold text-rose-700">
+                                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                        <span>
+                                          El ancho de la ventana ({v.anchoCm} cm) supera la longitud
+                                          de la pared ({wallLen} cm).
+                                        </span>
+                                      </div>
+                                    )}
+                                    {matchCompartida && (
+                                      <label className="flex min-h-[38px] cursor-pointer items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-900 select-none">
+                                        <input
+                                          type="checkbox"
+                                          checked={v.compartirConContigua !== false}
+                                          onChange={(e) =>
+                                            updateV({ compartirConContigua: e.target.checked })
+                                          }
+                                          className="h-4 w-4 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+                                        />
+                                        <span>
+                                          Compartir con habitación contigua ({matchCompartida.vecinaNombre})
+                                        </span>
+                                      </label>
+                                    )}
+                                    <div className="grid grid-cols-2 gap-2">
+                                      <label className="col-span-2 flex flex-col gap-1">
+                                        <span className="text-[11px] font-semibold uppercase text-slate-500">
+                                          Pared
+                                        </span>
+                                        <select
+                                          value={v.pared}
+                                          onChange={(e) => {
+                                            const nuevaPared = e.target.value as IdPared;
+                                            const nuevaLen = longitudParedCm(habitacion, nuevaPared);
+                                            updateV({
+                                              pared: nuevaPared,
+                                              posicionCm: acotarPosicionHueco(
+                                                v.posicionCm,
+                                                v.anchoCm,
+                                                nuevaLen,
+                                              ),
+                                            });
+                                          }}
+                                          className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold"
+                                        >
+                                          {opcionesPared.map((op) => (
+                                            <option key={op.id} value={op.id}>
+                                              {op.label}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </label>
+                                      <AperturaControls
+                                        esVentana={true}
+                                        tipoApertura={ap.tipoApertura}
+                                        sentidoApertura={ap.sentidoApertura}
+                                        ladoBisagra={ap.ladoBisagra}
+                                        deslizamientoCorredera={ap.deslizamientoCorredera}
+                                        onChange={(next) =>
+                                          updateV({
+                                            tipoApertura: next.tipoApertura,
+                                            sentidoApertura: next.sentidoApertura,
+                                            ladoBisagra: next.ladoBisagra,
+                                            deslizamientoCorredera: next.deslizamientoCorredera,
+                                          })
+                                        }
+                                      />
+                                      <DecimalField
+                                        label="Desde izquierda"
+                                        value={v.posicionCm}
+                                        min={0}
+                                        max={Math.max(0, wallLen - v.anchoCm)}
+                                        onChange={(valIzq) =>
+                                          updateV({
+                                            posicionCm: acotarPosicionHueco(
+                                              valIzq,
+                                              v.anchoCm,
+                                              wallLen,
+                                            ),
+                                          })
+                                        }
+                                      />
+                                      <DecimalField
+                                        label="Desde derecha"
+                                        value={distDerecha}
+                                        min={0}
+                                        max={Math.max(0, wallLen - v.anchoCm)}
+                                        onChange={(valDer) => {
+                                          const nuevaIzq = wallLen - v.anchoCm - valDer;
+                                          updateV({
+                                            posicionCm: acotarPosicionHueco(
+                                              nuevaIzq,
+                                              v.anchoCm,
+                                              wallLen,
+                                            ),
+                                          });
+                                        }}
+                                      />
+                                      <div className="col-span-2 flex items-center justify-between gap-2">
+                                        <span className="text-[11px] text-slate-500">
+                                          Pared: <strong>{wallLen} cm</strong>
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            updateV({
+                                              posicionCm: acotarPosicionHueco(
+                                                (wallLen - v.anchoCm) / 2,
+                                                v.anchoCm,
+                                                wallLen,
+                                              ),
+                                            })
+                                          }
+                                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1 text-xs font-bold text-sky-700 transition hover:bg-sky-100"
+                                        >
+                                          <AlignHorizontalJustifyCenter className="h-3.5 w-3.5" />
+                                          Centrar
+                                        </button>
+                                      </div>
+                                      <DecimalField
+                                        label="Ancho"
+                                        value={v.anchoCm}
+                                        min={20}
+                                        onChange={(nuevoAncho) =>
+                                          updateV({
+                                            anchoCm: nuevoAncho,
+                                            posicionCm: acotarPosicionHueco(
+                                              v.posicionCm,
+                                              nuevoAncho,
+                                              wallLen,
+                                            ),
+                                          })
+                                        }
+                                      />
+                                      <DecimalField
+                                        label="Alto"
+                                        value={v.altoCm}
+                                        min={20}
+                                        onChange={(val) => updateV({ altoCm: val })}
+                                      />
+                                      <DecimalField
+                                        label="Altura suelo"
+                                        value={v.alturaSueloCm}
+                                        min={0}
+                                        onChange={(val) => updateV({ alturaSueloCm: val })}
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </div>
-                            {abierta && (() => {
-                              const wallLen = longitudParedCm(habitacion, v.pared);
-                              const excede = v.anchoCm > wallLen;
-                              const distDerecha = redondearCm(
-                                Math.max(0, wallLen - v.posicionCm - v.anchoCm),
-                              );
-                              const ap = resolverAperturaVentana(v);
-                              return (
+                          );
+                        })}
+
+                        {ventanasReflejadas.map((v) => {
+                          const abierta = fichasAbiertas[v.id] ?? false;
+                          const wallLen = longitudParedCm(habitacion, v.pared);
+                          const excede = v.anchoCm > wallLen;
+                          const distDerecha = redondearCm(
+                            Math.max(0, wallLen - v.posicionCm - v.anchoCm),
+                          );
+                          const ap = resolverAperturaVentana(v);
+                          return (
+                            <div
+                              key={v.id}
+                              ref={(el) => {
+                                itemRefs.current[v.id] = el;
+                              }}
+                              className={`space-y-2 rounded-xl border p-2.5 ${
+                                ultimoCreadoId === v.id
+                                  ? 'border-indigo-500 bg-indigo-50/90 ring-2 ring-indigo-400/35'
+                                  : 'border-indigo-200 bg-indigo-50/45'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleFicha(v.id, 'ventana')}
+                                  className="flex min-h-[34px] flex-1 flex-wrap items-center gap-1.5 text-left text-xs font-bold text-indigo-950"
+                                >
+                                  {abierta ? (
+                                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+                                  ) : (
+                                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+                                  )}
+                                  <span>
+                                    Ventana · {labelSegId(v.pared)} ({v.anchoCm}×{v.altoCm})
+                                  </span>
+                                  <span className="rounded-full border border-indigo-200 bg-white px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                                    Compartida con {v.habitacionOrigenNombre}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => eliminarVentanaReflejada(v)}
+                                  title="Eliminar ventana en ambas habitaciones"
+                                  className="flex h-8 w-8 items-center justify-center rounded-lg text-rose-600 hover:bg-rose-100"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              </div>
+                              {abierta && (
                                 <div className="space-y-2">
                                   {excede && (
                                     <div className="flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] font-semibold text-rose-700">
@@ -2426,34 +3035,29 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                       </span>
                                     </div>
                                   )}
-                                  <div className="grid grid-cols-2 gap-2">
-                                    <label className="col-span-2 flex flex-col gap-1">
-                                      <span className="text-[11px] font-semibold uppercase text-slate-500">
-                                        Pared
-                                      </span>
-                                      <select
-                                        value={v.pared}
-                                        onChange={(e) => {
-                                          const nuevaPared = e.target.value as IdPared;
-                                          const nuevaLen = longitudParedCm(habitacion, nuevaPared);
-                                          updateV({
-                                            pared: nuevaPared,
-                                            posicionCm: acotarPosicionHueco(
-                                              v.posicionCm,
-                                              v.anchoCm,
-                                              nuevaLen,
-                                            ),
-                                          });
-                                        }}
-                                        className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-semibold"
-                                      >
-                                        {opcionesPared.map((op) => (
-                                          <option key={op.id} value={op.id}>
-                                            {op.label}
-                                          </option>
-                                        ))}
-                                      </select>
+                                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-white/80 px-2.5 py-1.5">
+                                    <label className="flex cursor-pointer items-center gap-2 text-[11px] font-semibold text-indigo-900 select-none">
+                                      <input
+                                        type="checkbox"
+                                        checked={v.compartirConContigua !== false}
+                                        onChange={(e) =>
+                                          actualizarVentanaReflejada(v, {
+                                            compartirConContigua: e.target.checked,
+                                          })
+                                        }
+                                        className="h-4 w-4 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+                                      />
+                                      <span>Compartir con habitación contigua</span>
                                     </label>
+                                    <button
+                                      type="button"
+                                      onClick={() => onSeleccionarHabitacion(v.habitacionOrigenId)}
+                                      className="rounded-md bg-indigo-100 px-2 py-1 text-[10px] font-bold text-indigo-800 hover:bg-indigo-200"
+                                    >
+                                      Ir a {v.habitacionOrigenNombre}
+                                    </button>
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-2">
                                     <AperturaControls
                                       esVentana={true}
                                       tipoApertura={ap.tipoApertura}
@@ -2461,7 +3065,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                       ladoBisagra={ap.ladoBisagra}
                                       deslizamientoCorredera={ap.deslizamientoCorredera}
                                       onChange={(next) =>
-                                        updateV({
+                                        actualizarVentanaReflejada(v, {
                                           tipoApertura: next.tipoApertura,
                                           sentidoApertura: next.sentidoApertura,
                                           ladoBisagra: next.ladoBisagra,
@@ -2475,7 +3079,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                       min={0}
                                       max={Math.max(0, wallLen - v.anchoCm)}
                                       onChange={(valIzq) =>
-                                        updateV({
+                                        actualizarVentanaReflejada(v, {
                                           posicionCm: acotarPosicionHueco(
                                             valIzq,
                                             v.anchoCm,
@@ -2491,7 +3095,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                       max={Math.max(0, wallLen - v.anchoCm)}
                                       onChange={(valDer) => {
                                         const nuevaIzq = wallLen - v.anchoCm - valDer;
-                                        updateV({
+                                        actualizarVentanaReflejada(v, {
                                           posicionCm: acotarPosicionHueco(
                                             nuevaIzq,
                                             v.anchoCm,
@@ -2507,7 +3111,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                       <button
                                         type="button"
                                         onClick={() =>
-                                          updateV({
+                                          actualizarVentanaReflejada(v, {
                                             posicionCm: acotarPosicionHueco(
                                               (wallLen - v.anchoCm) / 2,
                                               v.anchoCm,
@@ -2515,7 +3119,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                             ),
                                           })
                                         }
-                                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1 text-xs font-bold text-sky-700 transition hover:bg-sky-100"
+                                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-3 py-1 text-xs font-bold text-indigo-700 transition hover:bg-indigo-100"
                                       >
                                         <AlignHorizontalJustifyCenter className="h-3.5 w-3.5" />
                                         Centrar
@@ -2526,7 +3130,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                       value={v.anchoCm}
                                       min={20}
                                       onChange={(nuevoAncho) =>
-                                        updateV({
+                                        actualizarVentanaReflejada(v, {
                                           anchoCm: nuevoAncho,
                                           posicionCm: acotarPosicionHueco(
                                             v.posicionCm,
@@ -2540,21 +3144,23 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                       label="Alto"
                                       value={v.altoCm}
                                       min={20}
-                                      onChange={(val) => updateV({ altoCm: val })}
+                                      onChange={(val) => actualizarVentanaReflejada(v, { altoCm: val })}
                                     />
                                     <DecimalField
                                       label="Altura suelo"
                                       value={v.alturaSueloCm}
                                       min={0}
-                                      onChange={(val) => updateV({ alturaSueloCm: val })}
+                                      onChange={(val) =>
+                                        actualizarVentanaReflejada(v, { alturaSueloCm: val })
+                                      }
                                     />
                                   </div>
                                 </div>
-                              );
-                            })()}
-                          </div>
-                        );
-                      })
+                              )}
+                            </div>
+                          );
+                        })}
+                      </>
                     )}
                   </AccordionSection>
 
@@ -3038,7 +3644,10 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                           elementoSeleccionado?.habitacionId === habitacion.id &&
                           elementoSeleccionado.tipo === 'mueble' &&
                           elementoSeleccionado.id === m.id;
-                        const conflictos = detectarConflictosMueble(habitacion, m);
+                        const conflictos = detectarConflictosMueble(habitacion, m, {
+                          puertas: puertasReflejadas,
+                          ventanas: ventanasReflejadas,
+                        });
                         const hayConflicto =
                           conflictos.fueraDeHabitacion || conflictos.invadeBarrido;
 

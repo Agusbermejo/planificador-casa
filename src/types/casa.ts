@@ -194,6 +194,7 @@ export interface Puerta {
   sentidoApertura?: SentidoApertura;
   ladoBisagra?: LadoBisagra;
   deslizamientoCorredera?: DeslizamientoCorredera;
+  compartirConContigua?: boolean;
   medidaConfirmada: boolean;
 }
 
@@ -208,6 +209,7 @@ export interface Ventana {
   sentidoApertura?: SentidoApertura;
   ladoBisagra?: LadoBisagra;
   deslizamientoCorredera?: DeslizamientoCorredera;
+  compartirConContigua?: boolean;
   medidaConfirmada: boolean;
 }
 

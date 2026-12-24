@@ -270,3 +270,34 @@ La aplicación incorpora un módulo de cálculo automático de superficies en ti
   - En el Panel Editor (*Dimensiones y forma*, visible solo cuando `bloquearDibujoPlano` está activo), desplegable compacto **«Ajuste visual del plano»** con campos numéricos de `geometriaDibujo` (`X visual`, `Y visual`, `Ancho visual`, `Largo visual` y `Ancho/Largo recorte visual` en L) y botón **«Restaurar dibujo de esta habitación a sus medidas reales»** (conservando la posición visual `x/y`).
   - La cámara de Planta 2D solo se reinicia al cambiar de planta (evitando saltos al estirar o mover habitaciones del perímetro exterior).
   - Todas las acciones (arrastre de bordes, esquinas, interior, edición numérica y restauración) son 100 % compatibles con **Deshacer (`Ctrl+Z`)**.
+
+---
+
+## 17. Paredes compartidas y propagación automática de huecos
+
+- **Detección geométrica automática (`detectarParedesCompartidas` en `src/utils/paredesCompartidas.ts`):**
+  - Analiza las habitaciones de la planta activa usando `getGeometriaVisualHabitacion(hab, bloquearDibujoPlano)` (soportando estancias rectangulares, en L con `recorte_h`/`recorte_v` y muros largos que colindan con varias vecinas).
+  - Dos segmentos de habitaciones distintas se detectan como una única pared compartida cuando:
+    - Son paralelos y enfrentados (producto escalar de normales interiores `nxA * nxB + nyA * nyB < -0.95`).
+    - Su distancia perpendicular en el plano visual es **`<= 15 cm`** (`TOLERANCIA_CONTACTO_PARED_CM = 15`).
+    - Tienen un solapamiento real a lo largo de la pared de al menos **`20 cm`** (`MIN_SOLAPAMIENTO_PARED_CM = 20`).
+  - Excluye paredes de tipo `"abierta"` (como uniones diáfanas tras dividir una habitación) y calcula la intersección de tramos sólidos cuando alguna pared es `"parcial"`.
+
+- **Fusión visual sin perder colores independientes:**
+  - **Planta 2D (SVG):** sustrae los tramos sólidos compartidos de los muros individuales y dibuja cada tabique compartido una sola vez sobre su `lineaMedia` como un muro limpio y continuo (sin líneas dobles).
+  - **Vista 3D (Three.js):** en los tramos sólidos compartidos, cada habitación extruye su media pared desde el plano medio exacto (`zStartM = -separacionExteriorM / 2`) hacia su propio interior, eliminando el Z-fighting y las rendijas mientras cada estancia conserva intacto su propio `colorHex` interior independiente.
+
+- **Propagación automática y retrocompatibilidad con `casa.json`:**
+  - Cada puerta y ventana incorpora el campo opcional `compartirConContigua?: boolean` (por defecto `true` cuando cae en un tramo compartido; editable mediante la casilla **«Compartir con habitación contigua»** en el Panel Editor).
+  - **Sin duplicar datos en `casa.json`:** las ventanas y puertas reflejadas en la habitación vecina B se derivan en tiempo real con referencia a `habitacionOrigenId`, `paredOrigen` y `huecoOrigenId` (ID determinista `compartido:<habOrigenId>:<huecoOrigenId>`).
+  - **Proyección espejada bidireccional:** como `posicionCm` se mide siempre desde la izquierda mirando cada pared desde el interior de su habitación, la proyección de A a B invierte la dirección (`uB = -uA`) convirtiendo correctamente entre coordenadas reales y visuales (y espejando `sentidoApertura`, `ladoBisagra` y `deslizamientoCorredera`).
+  - **Prevención de duplicados:** si un `casa.json` previo ya contenía manualmente una puerta o ventana en el mismo punto de la habitación vecina, no se genera reflejo duplicado ni se dibujan dos símbolos o marcos superpuestos.
+
+- **Reflejo sincronizado en todas las vistas y cálculos:**
+  - **Planta 2D:** dibuja un único símbolo limpio centrado en la `lineaMedia` del tabique unido con recorte suficiente y arco de apertura orientado hacia su lado físico real; los huecos compartidos pueden seleccionarse, arrastrarse y redimensionarse desde cualquiera de las dos habitaciones.
+  - **Alzado de Pared 2D (1:1 real):** muestra las puertas y ventanas compartidas de la pared contigua en su posición y altura reales con la etiqueta discreta **«Compartida con [Nombre de A]»**, permitiendo seleccionarlas, moverlas, redimensionarlas y editarlas directamente (actualizando la habitación origen).
+  - **Vista 3D (Three.js):** perfora el hueco (`THREE.Path` hole / contorno de puerta) en **ambas** paredes usando las coordenadas visuales proyectadas y coloca un único marco/cristal/hoja (con grosor combinado en huecos compartidos y umbral a ras de suelo en tabiques anchos, o confinado a la media pared si `compartirConContigua === false`) para que la luz solar y la visión atraviesen limpiamente de una estancia a otra.
+  - **Panel Editor:** muestra la casilla **«Compartir con habitación contigua»** en huecos nativos compartidos y lista los huecos reflejados en la habitación vecina con insignia **«Compartida con [Nombre]»**, botón **«Ir a [Nombre]»**, edición bidireccional y borrado sincronizado.
+  - **Superficies y Calculadora de pintura:** descuenta automáticamente la superficie de las puertas y ventanas compartidas en las paredes netas y en los `m²`/litros de pintura de **ambas** habitaciones (sin doble descuento ante duplicados heredados).
+  - **Conflictos de muebles:** `detectarConflictosMueble` considera también el barrido de puertas y ventanas compartidas que abren hacia el interior de la habitación vecina.
+

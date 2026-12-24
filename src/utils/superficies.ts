@@ -9,6 +9,11 @@ import {
   obtenerParedSegura,
 } from '../types/casa';
 import { calcularAreaBrutaParedCm2, getGeometriaRealHabitacion } from './geometria';
+import {
+  ParedCompartida,
+  detectarParedesCompartidas,
+  obtenerHuecosEfectivosHabitacion,
+} from './paredesCompartidas';
 
 export interface SuperficieHabitacion {
   habitacionId: string;
@@ -99,10 +104,20 @@ export function calcularFrentesTechoCm2(hab: Habitacion): number {
   return totalCm2;
 }
 
+export interface OpcionesSuperficieHabitacion {
+  bloquearDibujoPlano?: boolean;
+  paredesCompartidas?: ParedCompartida[];
+}
+
 export function calcularSuperficieHabitacion(
   hab: Habitacion,
   habitacionesPlanta: Habitacion[],
+  opciones?: OpcionesSuperficieHabitacion,
 ): SuperficieHabitacion {
+  const bloquearDibujoPlano = opciones?.bloquearDibujoPlano ?? false;
+  const paredesCompartidas =
+    opciones?.paredesCompartidas ??
+    detectarParedesCompartidas(habitacionesPlanta, bloquearDibujoPlano);
   const geom = getGeometriaRealHabitacion(hab);
   const sueloCm2 = geom.areaSueloCm2;
   const techoHorizontalCm2 = hab.esExterior ? 0 : sueloCm2;
@@ -113,12 +128,22 @@ export function calcularSuperficieHabitacion(
     paredesBrutasCm2 += calcularAreaBrutaParedCm2(hab, seg.id, habitacionesPlanta);
   }
 
+  const huecosEfectivos = obtenerHuecosEfectivosHabitacion(
+    hab,
+    habitacionesPlanta,
+    paredesCompartidas,
+    bloquearDibujoPlano,
+  );
   let huecosCm2 = 0;
-  for (const p of hab.puertas) {
-    huecosCm2 += Math.max(0, p.anchoCm * p.altoCm);
+  for (const p of huecosEfectivos.puertas) {
+    const altoEfectivo = p.esCompartida ? Math.min(p.altoCm, hab.alturaTechoCm) : p.altoCm;
+    huecosCm2 += Math.max(0, p.anchoCm * altoEfectivo);
   }
-  for (const v of hab.ventanas) {
-    huecosCm2 += Math.max(0, v.anchoCm * v.altoCm);
+  for (const v of huecosEfectivos.ventanas) {
+    const altoEfectivo = v.esCompartida
+      ? Math.max(0, Math.min(v.alturaSueloCm + v.altoCm, hab.alturaTechoCm) - v.alturaSueloCm)
+      : v.altoCm;
+    huecosCm2 += Math.max(0, v.anchoCm * altoEfectivo);
   }
 
   let armariosCm2 = 0;
@@ -154,9 +179,16 @@ function nombrePrincipalGrupo(subzonas: SuperficieHabitacion[]): string {
   return subzonas[0]?.nombre ?? 'Grupo';
 }
 
-export function calcularSuperficiePlanta(planta: Planta): SuperficiePlanta {
+export function calcularSuperficiePlanta(
+  planta: Planta,
+  bloquearDibujoPlano = false,
+): SuperficiePlanta {
+  const paredesCompartidas = detectarParedesCompartidas(planta.habitaciones, bloquearDibujoPlano);
   const habitaciones = planta.habitaciones.map((h) =>
-    calcularSuperficieHabitacion(h, planta.habitaciones),
+    calcularSuperficieHabitacion(h, planta.habitaciones, {
+      bloquearDibujoPlano,
+      paredesCompartidas,
+    }),
   );
 
   // Agrupar habitaciones en L que compartan grupoHabitacion respetando el orden de aparición
@@ -221,7 +253,8 @@ export function calcularSuperficiePlanta(planta: Planta): SuperficiePlanta {
 }
 
 export function calcularSuperficiesProyecto(proyecto: ProyectoCasa): SuperficiesProyecto {
-  const plantas = proyecto.plantas.map(calcularSuperficiePlanta);
+  const bloquearDibujoPlano = Boolean(proyecto.bloquearDibujoPlano);
+  const plantas = proyecto.plantas.map((pl) => calcularSuperficiePlanta(pl, bloquearDibujoPlano));
   const sueloInteriorM2 = plantas.reduce((a, p) => a + p.sueloInteriorM2, 0);
   const sueloExteriorM2 = plantas.reduce((a, p) => a + p.sueloExteriorM2, 0);
 
@@ -371,11 +404,19 @@ export function calcularResumenPinturaProyecto(
     porPlanta.set(plantaId, cur);
   };
 
+  const bloquearDibujoPlano = Boolean(proyecto.bloquearDibujoPlano);
   for (const planta of proyecto.plantas) {
+    const paredesCompartidas = detectarParedesCompartidas(planta.habitaciones, bloquearDibujoPlano);
     for (const hab of planta.habitaciones) {
       if (hab.esExterior && !incluirExteriores) continue;
 
       const geom = getGeometriaRealHabitacion(hab);
+      const huecosEfectivos = obtenerHuecosEfectivosHabitacion(
+        hab,
+        planta.habitaciones,
+        paredesCompartidas,
+        bloquearDibujoPlano,
+      );
 
       // 1. Paredes netas por segmento individual y su colorHex
       for (const seg of geom.segmentosPared) {
@@ -383,12 +424,20 @@ export function calcularResumenPinturaProyecto(
         if (brutaCm2 <= 0) continue;
 
         const huecosCm2 =
-          hab.puertas
+          huecosEfectivos.puertas
             .filter((p) => p.pared === seg.id)
-            .reduce((s, p) => s + Math.max(0, p.anchoCm * p.altoCm), 0) +
-          hab.ventanas
+            .reduce((s, p) => {
+              const altoEf = p.esCompartida ? Math.min(p.altoCm, hab.alturaTechoCm) : p.altoCm;
+              return s + Math.max(0, p.anchoCm * altoEf);
+            }, 0) +
+          huecosEfectivos.ventanas
             .filter((v) => v.pared === seg.id)
-            .reduce((s, v) => s + Math.max(0, v.anchoCm * v.altoCm), 0);
+            .reduce((s, v) => {
+              const altoEf = v.esCompartida
+                ? Math.max(0, Math.min(v.alturaSueloCm + v.altoCm, hab.alturaTechoCm) - v.alturaSueloCm)
+                : v.altoCm;
+              return s + Math.max(0, v.anchoCm * altoEf);
+            }, 0);
 
         const armariosCm2 = descontarArmarios
           ? hab.elementosArquitectonicos

@@ -710,6 +710,7 @@ export default function App() {
               onSeleccionarHabitacion={handleSeleccionarHabitacion}
               onActualizarHabitacion={handleActualizarHabitacion}
               orientacionNorteGrados={orientacionNorteGrados}
+              bloquearDibujoPlano={bloquearDibujoPlano}
               paletaPinturas={paletaPinturas}
               onPintarTodasParedesPlanta={handlePintarTodasParedesPlanta}
               mostrarMuebles={mostrarMuebles}

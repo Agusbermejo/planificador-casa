@@ -37,6 +37,12 @@ import {
 } from '../utils/geometria';
 import { etiquetaSegmentoCompleta, etiquetaSegmentoConPosicion } from '../utils/orientacion';
 import { proyectarMueblesEnParedAlzado } from '../utils/muebles';
+import {
+  convertirPosicionVecinaAOrigen,
+  detectarParedesCompartidas,
+  obtenerHuecosEfectivosHabitacion,
+  obtenerParedesCompartidasDePared,
+} from '../utils/paredesCompartidas';
 
 interface AlzadoParedViewProps {
   planta: Planta;
@@ -46,6 +52,7 @@ interface AlzadoParedViewProps {
   onSeleccionarHabitacion: (id: string) => void;
   onActualizarHabitacion: (hab: Habitacion) => void;
   orientacionNorteGrados: number;
+  bloquearDibujoPlano: boolean;
   paletaPinturas: MuestraPintura[];
   onPintarTodasParedesPlanta: (colorHex: string) => void;
   mostrarMuebles: boolean;
@@ -53,6 +60,13 @@ interface AlzadoParedViewProps {
   onSeleccionarElemento: (sel: ElementoSeleccionado | null) => void;
   onInicioInteraccion?: () => void;
   onFinInteraccion?: () => void;
+}
+
+interface MetaCompartidaAlzado {
+  esCompartida: true;
+  habitacionOrigenId: string;
+  huecoOrigenId: string;
+  paredOrigen: IdPared;
 }
 
 interface DragAlzadoState {
@@ -63,6 +77,7 @@ interface DragAlzadoState {
   grabOffsetY: number;
   anchoCm: number;
   altoCm: number;
+  metaCompartida?: MetaCompartidaAlzado;
 }
 
 interface ResizeAlzadoState {
@@ -74,6 +89,7 @@ interface ResizeAlzadoState {
   minW: number;
   minH: number;
   fijarSuelo: boolean;
+  metaCompartida?: MetaCompartidaAlzado;
 }
 
 interface TooltipAlzado {
@@ -498,6 +514,7 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
   onSeleccionarHabitacion,
   onActualizarHabitacion,
   orientacionNorteGrados,
+  bloquearDibujoPlano,
   paletaPinturas,
   onPintarTodasParedesPlanta,
   mostrarMuebles,
@@ -539,8 +556,20 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
     const geom = obtenerSegmentosParedInterior(habitacion, segActivo.id, planta.habitaciones);
     const perfil = obtenerPerfilTechoParedInterior(habitacion, segActivo.id);
     const maxH = Math.max(habitacion.alturaTechoCm, ...perfil.map((t) => t.alturaCm), 260);
-    const puertas = habitacion.puertas.filter((p) => p.pared === segActivo.id);
-    const ventanas = habitacion.ventanas.filter((v) => v.pared === segActivo.id);
+    const paredesCompartidas = detectarParedesCompartidas(planta.habitaciones, bloquearDibujoPlano);
+    const compartidasSeg = obtenerParedesCompartidasDePared(
+      habitacion.id,
+      segActivo.id,
+      paredesCompartidas,
+    );
+    const huecosEfectivos = obtenerHuecosEfectivosHabitacion(
+      habitacion,
+      planta.habitaciones,
+      paredesCompartidas,
+      bloquearDibujoPlano,
+    );
+    const puertas = huecosEfectivos.puertas.filter((p) => p.pared === segActivo.id);
+    const ventanas = huecosEfectivos.ventanas.filter((v) => v.pared === segActivo.id);
     const instalaciones = habitacion.instalaciones.filter((i) => i.pared === segActivo.id);
     const instalacionesTecho = habitacion.instalaciones.filter((i) => i.pared === 'techo');
     const elementos = habitacion.elementosArquitectonicos.filter(
@@ -553,13 +582,15 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
       geom,
       perfil,
       maxH,
+      paredesCompartidas,
+      compartidasSeg,
       puertas,
       ventanas,
       instalaciones,
       instalacionesTecho,
       elementos,
     };
-  }, [habitacion, paredActiva, planta.habitaciones]);
+  }, [habitacion, paredActiva, planta.habitaciones, bloquearDibujoPlano]);
 
   if (!habitacion || !datos) {
     return (
@@ -579,6 +610,8 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
     geom,
     perfil,
     maxH,
+    paredesCompartidas,
+    compartidasSeg,
     puertas,
     ventanas,
     instalaciones,
@@ -592,12 +625,94 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
     elementoSeleccionado.tipo === tipo &&
     elementoSeleccionado.id === id;
 
+  const actualizarHuecoOrigenAlzado = (
+    tipo: 'puerta' | 'ventana',
+    meta: MetaCompartidaAlzado,
+    parcial: {
+      posicionVecinaCm: number;
+      anchoCm: number;
+      altoCm: number;
+      alturaSueloCm?: number;
+    },
+  ) => {
+    const habOrigen = planta.habitaciones.find((h) => h.id === meta.habitacionOrigenId);
+    if (!habOrigen) return;
+    const match = obtenerParedesCompartidasDePared(
+      habOrigen.id,
+      meta.paredOrigen,
+      paredesCompartidas,
+    ).find((m) => m.vecinaId === habitacion.id && m.paredVecina === segActivo.id);
+    if (!match) return;
+
+    const nuevaPosOrigen = convertirPosicionVecinaAOrigen(
+      habOrigen,
+      meta.paredOrigen,
+      habitacion,
+      segActivo.id,
+      parcial.posicionVecinaCm,
+      parcial.anchoCm,
+      match,
+      bloquearDibujoPlano,
+    );
+
+    if (tipo === 'puerta') {
+      const actual = habOrigen.puertas.find((p) => p.id === meta.huecoOrigenId);
+      if (
+        actual &&
+        (actual.posicionCm !== nuevaPosOrigen ||
+          actual.anchoCm !== parcial.anchoCm ||
+          actual.altoCm !== parcial.altoCm)
+      ) {
+        onActualizarHabitacion({
+          ...habOrigen,
+          puertas: habOrigen.puertas.map((p) =>
+            p.id === meta.huecoOrigenId
+              ? {
+                  ...p,
+                  posicionCm: nuevaPosOrigen,
+                  anchoCm: parcial.anchoCm,
+                  altoCm: parcial.altoCm,
+                }
+              : p,
+          ),
+        });
+      }
+      return;
+    }
+
+    const actual = habOrigen.ventanas.find((v) => v.id === meta.huecoOrigenId);
+    const nuevaAltSuelo = parcial.alturaSueloCm ?? actual?.alturaSueloCm ?? 100;
+    if (
+      actual &&
+      (actual.posicionCm !== nuevaPosOrigen ||
+        actual.anchoCm !== parcial.anchoCm ||
+        actual.altoCm !== parcial.altoCm ||
+        actual.alturaSueloCm !== nuevaAltSuelo)
+    ) {
+      onActualizarHabitacion({
+        ...habOrigen,
+        ventanas: habOrigen.ventanas.map((v) =>
+          v.id === meta.huecoOrigenId
+            ? {
+                ...v,
+                posicionCm: nuevaPosOrigen,
+                anchoCm: parcial.anchoCm,
+                altoCm: parcial.altoCm,
+                alturaSueloCm: nuevaAltSuelo,
+              }
+            : v,
+        ),
+      });
+    }
+  };
+
   // --- MOVER CUERPO DEL ELEMENTO ---
   const iniciarMovimiento = (
     e: React.PointerEvent<SVGGElement>,
     tipo: TipoElementoSeleccionado,
     id: string,
     rect: RectAlzado,
+    metaCompartida?: MetaCompartidaAlzado,
   ) => {
     if (!svgRef.current) return;
     const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
@@ -617,6 +732,7 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
       grabOffsetY: pt.y - yTop,
       anchoCm: rect.anchoCm,
       altoCm: rect.altoCm,
+      metaCompartida,
     };
     setActivoId(id);
 
@@ -643,14 +759,22 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
     const nuevaDer = Math.max(0, Math.round(wallLen - nuevaPos - drag.anchoCm));
 
     if (drag.tipo === 'puerta') {
-      const actual = habitacion.puertas.find((p) => p.id === drag.id);
-      if (actual && actual.posicionCm !== nuevaPos) {
-        onActualizarHabitacion({
-          ...habitacion,
-          puertas: habitacion.puertas.map((p) =>
-            p.id === drag.id ? { ...p, posicionCm: nuevaPos } : p,
-          ),
+      if (drag.metaCompartida) {
+        actualizarHuecoOrigenAlzado('puerta', drag.metaCompartida, {
+          posicionVecinaCm: nuevaPos,
+          anchoCm: drag.anchoCm,
+          altoCm: drag.altoCm,
         });
+      } else {
+        const actual = habitacion.puertas.find((p) => p.id === drag.id);
+        if (actual && actual.posicionCm !== nuevaPos) {
+          onActualizarHabitacion({
+            ...habitacion,
+            puertas: habitacion.puertas.map((p) =>
+              p.id === drag.id ? { ...p, posicionCm: nuevaPos } : p,
+            ),
+          });
+        }
       }
       actualizarTooltipAlzado(nuevaPos + drag.anchoCm / 2, maxH - drag.altoCm, {
         modo: 'mover',
@@ -671,19 +795,28 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
     );
 
     if (drag.tipo === 'ventana') {
-      const actual = habitacion.ventanas.find((v) => v.id === drag.id);
-      if (
-        actual &&
-        (actual.posicionCm !== nuevaPos || actual.alturaSueloCm !== nuevaAlturaSuelo)
-      ) {
-        onActualizarHabitacion({
-          ...habitacion,
-          ventanas: habitacion.ventanas.map((v) =>
-            v.id === drag.id
-              ? { ...v, posicionCm: nuevaPos, alturaSueloCm: nuevaAlturaSuelo }
-              : v,
-          ),
+      if (drag.metaCompartida) {
+        actualizarHuecoOrigenAlzado('ventana', drag.metaCompartida, {
+          posicionVecinaCm: nuevaPos,
+          anchoCm: drag.anchoCm,
+          altoCm: drag.altoCm,
+          alturaSueloCm: nuevaAlturaSuelo,
         });
+      } else {
+        const actual = habitacion.ventanas.find((v) => v.id === drag.id);
+        if (
+          actual &&
+          (actual.posicionCm !== nuevaPos || actual.alturaSueloCm !== nuevaAlturaSuelo)
+        ) {
+          onActualizarHabitacion({
+            ...habitacion,
+            ventanas: habitacion.ventanas.map((v) =>
+              v.id === drag.id
+                ? { ...v, posicionCm: nuevaPos, alturaSueloCm: nuevaAlturaSuelo }
+                : v,
+            ),
+          });
+        }
       }
     } else if (drag.tipo === 'instalacion') {
       const actual = habitacion.instalaciones.find((i) => i.id === drag.id);
@@ -766,6 +899,7 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
     minW: number,
     minH: number,
     fijarSuelo: boolean,
+    metaCompartida?: MetaCompartidaAlzado,
   ) => {
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -780,6 +914,7 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
       minW,
       minH,
       fijarSuelo,
+      metaCompartida,
     };
     setActivoId(id);
 
@@ -815,29 +950,46 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
     );
 
     if (rs.tipo === 'puerta') {
-      onActualizarHabitacion({
-        ...habitacion,
-        puertas: habitacion.puertas.map((p) =>
-          p.id === rs.id
-            ? { ...p, posicionCm: res.posicionCm, anchoCm: res.anchoCm, altoCm: res.altoCm }
-            : p,
-        ),
-      });
+      if (rs.metaCompartida) {
+        actualizarHuecoOrigenAlzado('puerta', rs.metaCompartida, {
+          posicionVecinaCm: res.posicionCm,
+          anchoCm: res.anchoCm,
+          altoCm: res.altoCm,
+        });
+      } else {
+        onActualizarHabitacion({
+          ...habitacion,
+          puertas: habitacion.puertas.map((p) =>
+            p.id === rs.id
+              ? { ...p, posicionCm: res.posicionCm, anchoCm: res.anchoCm, altoCm: res.altoCm }
+              : p,
+          ),
+        });
+      }
     } else if (rs.tipo === 'ventana') {
-      onActualizarHabitacion({
-        ...habitacion,
-        ventanas: habitacion.ventanas.map((v) =>
-          v.id === rs.id
-            ? {
-                ...v,
-                posicionCm: res.posicionCm,
-                alturaSueloCm: res.alturaSueloCm,
-                anchoCm: res.anchoCm,
-                altoCm: res.altoCm,
-              }
-            : v,
-        ),
-      });
+      if (rs.metaCompartida) {
+        actualizarHuecoOrigenAlzado('ventana', rs.metaCompartida, {
+          posicionVecinaCm: res.posicionCm,
+          anchoCm: res.anchoCm,
+          altoCm: res.altoCm,
+          alturaSueloCm: res.alturaSueloCm,
+        });
+      } else {
+        onActualizarHabitacion({
+          ...habitacion,
+          ventanas: habitacion.ventanas.map((v) =>
+            v.id === rs.id
+              ? {
+                  ...v,
+                  posicionCm: res.posicionCm,
+                  alturaSueloCm: res.alturaSueloCm,
+                  anchoCm: res.anchoCm,
+                  altoCm: res.altoCm,
+                }
+              : v,
+          ),
+        });
+      }
     } else if (rs.tipo === 'instalacion') {
       onActualizarHabitacion({
         ...habitacion,
@@ -933,6 +1085,14 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
     if (elementoSeleccionado.tipo === 'puerta') {
       const p = puertas.find((item) => item.id === elementoSeleccionado.id);
       if (!p) return null;
+      const metaCompartida: MetaCompartidaAlzado | undefined = p.esCompartida
+        ? {
+            esCompartida: true,
+            habitacionOrigenId: p.habitacionOrigenId,
+            huecoOrigenId: p.huecoOrigenId,
+            paredOrigen: p.paredOrigen,
+          }
+        : undefined;
       return {
         tipo: 'puerta' as const,
         id: p.id,
@@ -941,11 +1101,20 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
         minW: 40,
         minH: 100,
         fijarSuelo: true,
+        metaCompartida,
       };
     }
     if (elementoSeleccionado.tipo === 'ventana') {
       const v = ventanas.find((item) => item.id === elementoSeleccionado.id);
       if (!v) return null;
+      const metaCompartida: MetaCompartidaAlzado | undefined = v.esCompartida
+        ? {
+            esCompartida: true,
+            habitacionOrigenId: v.habitacionOrigenId,
+            huecoOrigenId: v.huecoOrigenId,
+            paredOrigen: v.paredOrigen,
+          }
+        : undefined;
       return {
         tipo: 'ventana' as const,
         id: v.id,
@@ -959,6 +1128,7 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
         minW: 30,
         minH: 30,
         fijarSuelo: false,
+        metaCompartida,
       };
     }
     if (elementoSeleccionado.tipo === 'elemento') {
@@ -977,6 +1147,7 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
         minW: 10,
         minH: 10,
         fijarSuelo: false,
+        metaCompartida: undefined,
       };
     }
     if (elementoSeleccionado.tipo === 'instalacion') {
@@ -996,6 +1167,7 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
         minW: 5,
         minH: 5,
         fijarSuelo: false,
+        metaCompartida: undefined,
       };
     }
     return null;
@@ -1089,6 +1261,11 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
           />
           <span className="font-mono">{pared.colorHex}</span>
         </span>
+        {compartidasSeg.length > 0 && (
+          <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-800">
+            Compartida con {Array.from(new Set(compartidasSeg.map((c) => c.vecinaNombre))).join(', ')}
+          </span>
+        )}
         <span className="hidden md:inline text-slate-400">
           · Toca un elemento para mostrar tiradores de esquina
         </span>
@@ -1471,17 +1648,33 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
               const dragging = activoId === p.id;
               const ap = resolverAperturaPuerta(p);
               const yCota = Math.min(maxH - 22, yTop + 26 + (idx % 3) * 26);
+              const metaCompartida: MetaCompartidaAlzado | undefined = p.esCompartida
+                ? {
+                    esCompartida: true,
+                    habitacionOrigenId: p.habitacionOrigenId,
+                    huecoOrigenId: p.huecoOrigenId,
+                    paredOrigen: p.paredOrigen,
+                  }
+                : undefined;
+              const badgeTxt = p.esCompartida ? `Compartida con ${p.habitacionOrigenNombre}` : null;
+              const badgeW = badgeTxt ? Math.max(96, badgeTxt.length * 5.6 + 14) : 0;
               return (
                 <g key={p.id}>
                   <g
                     style={{ cursor: dragging ? 'grabbing' : 'grab' }}
                     onPointerDown={(e) =>
-                      iniciarMovimiento(e, 'puerta', p.id, {
-                        posicionCm: p.posicionCm,
-                        alturaSueloCm: 0,
-                        anchoCm: p.anchoCm,
-                        altoCm: p.altoCm,
-                      })
+                      iniciarMovimiento(
+                        e,
+                        'puerta',
+                        p.id,
+                        {
+                          posicionCm: p.posicionCm,
+                          alturaSueloCm: 0,
+                          anchoCm: p.anchoCm,
+                          altoCm: p.altoCm,
+                        },
+                        metaCompartida,
+                      )
                     }
                     onPointerMove={handleMoverPointerMove}
                     onPointerUp={handleMoverPointerUp}
@@ -1493,15 +1686,16 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
                       width={p.anchoCm}
                       height={p.altoCm}
                       fill={dragging ? '#e0f2fe' : '#f8fafc'}
-                      stroke={excede ? '#dc2626' : sel ? '#0284c7' : '#334155'}
+                      stroke={excede ? '#dc2626' : sel ? '#0284c7' : p.esCompartida ? '#4f46e5' : '#334155'}
                       strokeWidth={sel ? 3.5 : 2.5}
+                      strokeDasharray={p.esCompartida ? '7 3' : undefined}
                     />
                     <rect
                       x={p.posicionCm + 5}
                       y={yTop + 5}
                       width={Math.max(0, p.anchoCm - 10)}
                       height={Math.max(0, p.altoCm - 5)}
-                      fill={excede ? '#fef2f2' : dragging ? '#f0f9ff' : '#fefce8'}
+                      fill={excede ? '#fef2f2' : dragging ? '#f0f9ff' : p.esCompartida ? '#eef2ff' : '#fefce8'}
                       stroke="#94a3b8"
                       strokeWidth={1.4}
                       pointerEvents="none"
@@ -1535,6 +1729,31 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
                     >
                       {resumenAperturaTexto(ap)}
                     </text>
+                    {badgeTxt && (
+                      <g pointerEvents="none">
+                        <rect
+                          x={p.posicionCm + p.anchoCm / 2 - badgeW / 2}
+                          y={Math.max(2, yTop - 21)}
+                          width={badgeW}
+                          height={16}
+                          rx={5}
+                          fill="#eef2ff"
+                          stroke="#818cf8"
+                          strokeWidth={1}
+                        />
+                        <text
+                          x={p.posicionCm + p.anchoCm / 2}
+                          y={Math.max(10, yTop - 12.5)}
+                          textAnchor="middle"
+                          dominantBaseline="middle"
+                          fontSize={8.8}
+                          fontWeight={700}
+                          fill="#3730a3"
+                        >
+                          {badgeTxt}
+                        </text>
+                      </g>
+                    )}
                   </g>
 
                   {izq > 0 && (
@@ -1645,17 +1864,33 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
               const dragging = activoId === v.id;
               const ap = resolverAperturaVentana(v);
               const yCota = yTop + v.altoCm / 2 + (idx % 2 === 0 ? -14 : 16);
+              const metaCompartida: MetaCompartidaAlzado | undefined = v.esCompartida
+                ? {
+                    esCompartida: true,
+                    habitacionOrigenId: v.habitacionOrigenId,
+                    huecoOrigenId: v.huecoOrigenId,
+                    paredOrigen: v.paredOrigen,
+                  }
+                : undefined;
+              const badgeTxt = v.esCompartida ? `Compartida con ${v.habitacionOrigenNombre}` : null;
+              const badgeW = badgeTxt ? Math.max(96, badgeTxt.length * 5.6 + 14) : 0;
               return (
                 <g key={v.id}>
                   <g
                     style={{ cursor: dragging ? 'grabbing' : 'grab' }}
                     onPointerDown={(e) =>
-                      iniciarMovimiento(e, 'ventana', v.id, {
-                        posicionCm: v.posicionCm,
-                        alturaSueloCm: v.alturaSueloCm,
-                        anchoCm: v.anchoCm,
-                        altoCm: v.altoCm,
-                      })
+                      iniciarMovimiento(
+                        e,
+                        'ventana',
+                        v.id,
+                        {
+                          posicionCm: v.posicionCm,
+                          alturaSueloCm: v.alturaSueloCm,
+                          anchoCm: v.anchoCm,
+                          altoCm: v.altoCm,
+                        },
+                        metaCompartida,
+                      )
                     }
                     onPointerMove={handleMoverPointerMove}
                     onPointerUp={handleMoverPointerUp}
@@ -1666,9 +1901,10 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
                       y={yTop}
                       width={v.anchoCm}
                       height={v.altoCm}
-                      fill={excede ? '#fef2f2' : dragging ? '#bae6fd' : '#e0f2fe'}
-                      stroke={excede ? '#dc2626' : sel ? '#0369a1' : '#0284c7'}
+                      fill={excede ? '#fef2f2' : dragging ? '#bae6fd' : v.esCompartida ? '#eef2ff' : '#e0f2fe'}
+                      stroke={excede ? '#dc2626' : sel ? '#0369a1' : v.esCompartida ? '#4f46e5' : '#0284c7'}
                       strokeWidth={sel ? 3.5 : 2.5}
+                      strokeDasharray={v.esCompartida ? '7 3' : undefined}
                     />
                     {renderSimboloAperturaAlzado(
                       v.posicionCm + 3,
@@ -1699,6 +1935,31 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
                     >
                       {resumenAperturaTexto(ap)} · suelo={v.alturaSueloCm}
                     </text>
+                    {badgeTxt && (
+                      <g pointerEvents="none">
+                        <rect
+                          x={v.posicionCm + v.anchoCm / 2 - badgeW / 2}
+                          y={Math.max(2, yTop - 21)}
+                          width={badgeW}
+                          height={16}
+                          rx={5}
+                          fill="#eef2ff"
+                          stroke="#818cf8"
+                          strokeWidth={1}
+                        />
+                        <text
+                          x={v.posicionCm + v.anchoCm / 2}
+                          y={Math.max(10, yTop - 12.5)}
+                          textAnchor="middle"
+                          dominantBaseline="middle"
+                          fontSize={8.8}
+                          fontWeight={700}
+                          fill="#3730a3"
+                        >
+                          {badgeTxt}
+                        </text>
+                      </g>
+                    )}
                   </g>
 
                   <line
@@ -2022,7 +2283,8 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
 
             {/* CAPA SUPERIOR ABSOLUTA: Tiradores de esquina ÚNICAMENTE en el elemento seleccionado */}
             {tiradoresActivos && (() => {
-              const { rect, esquinas, tipo, id, minW, minH, fijarSuelo } = tiradoresActivos;
+              const { rect, esquinas, tipo, id, minW, minH, fijarSuelo, metaCompartida } =
+                tiradoresActivos;
               const xL = rect.posicionCm;
               const xR = rect.posicionCm + rect.anchoCm;
               const yT = maxH - (rect.alturaSueloCm + rect.altoCm);
@@ -2055,7 +2317,17 @@ export const AlzadoParedView: React.FC<AlzadoParedViewProps> = ({
                         key={`handle-${esq}`}
                         style={{ cursor }}
                         onPointerDown={(e) =>
-                          iniciarResize(e, tipo, id, esq, rect, minW, minH, fijarSuelo)
+                          iniciarResize(
+                            e,
+                            tipo,
+                            id,
+                            esq,
+                            rect,
+                            minW,
+                            minH,
+                            fijarSuelo,
+                            metaCompartida,
+                          )
                         }
                         onPointerMove={handleResizePointerMove}
                         onPointerUp={handleResizePointerUp}
