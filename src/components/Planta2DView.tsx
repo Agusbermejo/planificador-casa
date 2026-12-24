@@ -10,6 +10,7 @@ import {
   Move,
   Plus,
   Ruler,
+  SlidersHorizontal,
   Unlock,
 } from 'lucide-react';
 import {
@@ -57,6 +58,13 @@ import {
 import { etiquetaSegmentoConPosicion, normalizarGrados } from '../utils/orientacion';
 import { GuiaSnap, calcularSnapMagneticoHabitacion } from '../utils/desplazamientoRigido';
 import {
+  ParedHorizontalVisual,
+  ParedVerticalVisual,
+  SNAP_AJUSTE_VISUAL_CM,
+  aplicarAjusteBordeOEsquinaVisual,
+  obtenerTiradoresVisualesHabitacion,
+} from '../utils/ajusteVisualPlano';
+import {
   calcularCotasPasoLibreMueble,
   calcularSnapMueble2D,
   detectarConflictosMueble,
@@ -74,6 +82,7 @@ interface Planta2DViewProps {
   onCambiarOrientacion: (grados: number) => void;
   bloquearDibujoPlano: boolean;
   onToggleBloquearDibujoPlano: () => void;
+  onAsegurarBloqueoDibujoPlano: () => void;
   elementoSeleccionado: ElementoSeleccionado | null;
   onSeleccionarElemento: (sel: ElementoSeleccionado | null) => void;
   mostrarMuebles: boolean;
@@ -121,9 +130,17 @@ interface ResizeElem2DState {
 interface TooltipArrastre {
   left: number;
   top: number;
-  modo: 'mover' | 'redimensionar_hueco' | 'redimensionar_elem' | 'mover_habitacion' | 'mover_mueble';
+  modo:
+    | 'mover'
+    | 'redimensionar_hueco'
+    | 'redimensionar_elem'
+    | 'mover_habitacion'
+    | 'mover_mueble'
+    | 'ajuste_visual';
   anchoCm?: number;
   altoOFondoCm?: number;
+  anchoRealCm?: number;
+  altoRealCm?: number;
   izqCm?: number;
   derCm?: number;
   pared?: IdPared;
@@ -149,6 +166,16 @@ interface DragHabitacionState {
   habInicial: Habitacion;
   offsetX: number;
   offsetY: number;
+}
+
+interface DragAjusteVisualState {
+  habId: string;
+  pointerId: number;
+  habInicial: Habitacion;
+  paredVertical?: ParedVerticalVisual;
+  paredHorizontal?: ParedHorizontalVisual;
+  grabOffsetX: number;
+  grabOffsetY: number;
 }
 
 function calcularBoundsPlanta(habitaciones: Habitacion[], bloquearDibujoPlano: boolean) {
@@ -1442,6 +1469,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
   onCambiarOrientacion,
   bloquearDibujoPlano,
   onToggleBloquearDibujoPlano,
+  onAsegurarBloqueoDibujoPlano,
   elementoSeleccionado,
   onSeleccionarElemento,
   mostrarMuebles,
@@ -1452,6 +1480,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const [svgSizePx, setSvgSizePx] = useState({ w: 800, h: 600 });
   const [mostrarCotas, setMostrarCotas] = useState(true);
   const [controlNorteAbierto, setControlNorteAbierto] = useState(false);
   const [gradosInput, setGradosInput] = useState(String(orientacionNorteGrados));
@@ -1460,6 +1489,8 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
   const [paneando, setPaneando] = useState(false);
   const [cotaHover, setCotaHover] = useState<string | null>(null);
   const [modoMoverHabitaciones, setModoMoverHabitaciones] = useState(false);
+  const [modoAjusteVisual, setModoAjusteVisual] = useState(false);
+  const [arrastrandoAjusteVisual, setArrastrandoAjusteVisual] = useState(false);
   const [arrastrandoHabId, setArrastrandoHabId] = useState<string | null>(null);
   const [guiasSnap, setGuiasSnap] = useState<{ x: GuiaSnap | null; y: GuiaSnap | null }>({
     x: null,
@@ -1467,11 +1498,40 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
   });
   const dragHabRef = useRef<DragHabitacionState | null>(null);
   const dragMuebleRef = useRef<DragMuebleState | null>(null);
+  const dragAjusteVisualRef = useRef<DragAjusteVisualState | null>(null);
+  const prevBloquearRef = useRef<boolean>(bloquearDibujoPlano);
   const [arrastrandoMuebleId, setArrastrandoMuebleId] = useState<string | null>(null);
 
   useEffect(() => {
     setGradosInput(String(orientacionNorteGrados));
   }, [orientacionNorteGrados]);
+
+  // Si el usuario desactiva manualmente «Bloquear dibujo», salir también de «Ajustar dibujo (visual)»
+  useEffect(() => {
+    if (prevBloquearRef.current && !bloquearDibujoPlano && modoAjusteVisual) {
+      setModoAjusteVisual(false);
+      setArrastrandoAjusteVisual(false);
+      dragAjusteVisualRef.current = null;
+      setGuiasSnap({ x: null, y: null });
+    }
+    prevBloquearRef.current = bloquearDibujoPlano;
+  }, [bloquearDibujoPlano, modoAjusteVisual]);
+
+  useEffect(() => {
+    const el = svgRef.current ?? containerRef.current;
+    if (!el) return;
+    const actualizarTamano = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setSvgSizePx({ w: rect.width, h: rect.height });
+      }
+    };
+    actualizarTamano();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(actualizarTamano);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [planta.habitaciones.length]);
 
   const bounds = useMemo(
     () => calcularBoundsPlanta(planta.habitaciones, bloquearDibujoPlano),
@@ -1490,14 +1550,22 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     };
   }, [bounds]);
 
+  const calcularViewBoxInicialRef = useRef(calcularViewBoxInicial);
+  calcularViewBoxInicialRef.current = calcularViewBoxInicial;
+
   const [viewBox, setViewBox] = useState<ViewBoxState>(calcularViewBoxInicial);
 
+  // Resetear cámara y arrastres únicamente al cambiar de planta (evita saltos al estirar/mover vecinas)
   useEffect(() => {
-    setViewBox(calcularViewBoxInicial());
+    setViewBox(calcularViewBoxInicialRef.current());
     setGuiasSnap({ x: null, y: null });
     setArrastrandoHabId(null);
+    setArrastrandoAjusteVisual(false);
     dragHabRef.current = null;
-  }, [planta.id, calcularViewBoxInicial]);
+    dragAjusteVisualRef.current = null;
+  }, [planta.id]);
+
+  const bloquearInteraccionElementos = modoMoverHabitaciones || modoAjusteVisual;
 
   const habitacionSeleccionada = useMemo(
     () => planta.habitaciones.find((h) => h.id === habitacionSeleccionadaId) ?? null,
@@ -1859,7 +1927,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     hab: Habitacion,
     m: Mueble,
   ) => {
-    if (modoMoverHabitaciones || !svgRef.current) return;
+    if (bloquearInteraccionElementos || !svgRef.current) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
@@ -1974,6 +2042,106 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     onFinInteraccion?.();
   };
 
+  // --- MODO «AJUSTAR DIBUJO (SOLO VISUAL)»: arrastre de bordes y esquinas sobre geometriaDibujo ---
+  const handleAjusteVisualDown = (
+    e: React.PointerEvent<SVGGElement>,
+    paredVertical: ParedVerticalVisual | undefined,
+    paredHorizontal: ParedHorizontalVisual | undefined,
+    anchorX: number,
+    anchorY: number,
+  ) => {
+    if (!modoAjusteVisual || !habitacionSeleccionada || !svgRef.current) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
+    if (!pt) return;
+
+    onSeleccionarElemento(null);
+    onInicioInteraccion?.();
+
+    const habConSnapshot: Habitacion = habitacionSeleccionada.geometriaDibujo
+      ? habitacionSeleccionada
+      : {
+          ...habitacionSeleccionada,
+          geometriaDibujo: crearInstantaneaGeometriaDibujo(habitacionSeleccionada),
+        };
+
+    dragAjusteVisualRef.current = {
+      habId: habConSnapshot.id,
+      pointerId: e.pointerId,
+      habInicial: habConSnapshot,
+      paredVertical,
+      paredHorizontal,
+      grabOffsetX: paredVertical ? pt.x - anchorX : 0,
+      grabOffsetY: paredHorizontal ? pt.y - anchorY : 0,
+    };
+    setArrastrandoAjusteVisual(true);
+    setGuiasSnap({ x: null, y: null });
+
+    const cajaVis = obtenerCajaVisualHabitacion(habConSnapshot, true);
+    const geomVis = getGeometriaVisualHabitacion(habConSnapshot, true);
+    actualizarTooltipDesdeSvg(geomVis.centroEtiqueta.x, cajaVis.y, {
+      modo: 'ajuste_visual',
+      nombreHab: habConSnapshot.nombre,
+      anchoCm: Math.round(cajaVis.anchoCm),
+      altoOFondoCm: Math.round(cajaVis.largoCm),
+      anchoRealCm: Math.round(habConSnapshot.anchoCm),
+      altoRealCm: Math.round(habConSnapshot.largoCm),
+      snapped: false,
+    });
+  };
+
+  const handleAjusteVisualMove = (e: React.PointerEvent<SVGGElement>) => {
+    const drag = dragAjusteVisualRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || !svgRef.current) return;
+    e.stopPropagation();
+    const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
+    if (!pt) return;
+
+    const res = aplicarAjusteBordeOEsquinaVisual(drag.habInicial, {
+      paredVertical: drag.paredVertical,
+      paredHorizontal: drag.paredHorizontal,
+      targetX: drag.paredVertical ? pt.x - drag.grabOffsetX : undefined,
+      targetY: drag.paredHorizontal ? pt.y - drag.grabOffsetY : undefined,
+      otrasHabitaciones: planta.habitaciones,
+      toleranciaSnapCm: SNAP_AJUSTE_VISUAL_CM,
+    });
+
+    setGuiasSnap({ x: res.guiaX, y: res.guiaY });
+
+    const habActual = planta.habitaciones.find((h) => h.id === drag.habId) ?? drag.habInicial;
+    const habActualizada: Habitacion = {
+      ...habActual,
+      geometriaDibujo: res.geometriaDibujo,
+    };
+    onActualizarHabitacion(habActualizada);
+
+    const geomVis = getGeometriaVisualHabitacion(habActualizada, true);
+    actualizarTooltipDesdeSvg(geomVis.centroEtiqueta.x, res.geometriaDibujo.y, {
+      modo: 'ajuste_visual',
+      nombreHab: habActualizada.nombre,
+      anchoCm: Math.round(res.geometriaDibujo.anchoCm),
+      altoOFondoCm: Math.round(res.geometriaDibujo.largoCm),
+      anchoRealCm: Math.round(habActualizada.anchoCm),
+      altoRealCm: Math.round(habActualizada.largoCm),
+      snapped: res.snappedX || res.snappedY,
+    });
+  };
+
+  const handleAjusteVisualUp = (e: React.PointerEvent<SVGGElement>) => {
+    const drag = dragAjusteVisualRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragAjusteVisualRef.current = null;
+    setArrastrandoAjusteVisual(false);
+    setGuiasSnap({ x: null, y: null });
+    setTooltipArrastre(null);
+    onFinInteraccion?.();
+  };
+
   // --- PRIORIDADES 2 y 3: Selección exacta punto-en-polígono (< 6 px) y Paneo / Zoom (>= 6 px) ---
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const gestureRef = useRef<{
@@ -2061,7 +2229,8 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       dragHuecoRef.current ||
       resizeHuecoRef.current ||
       resizeElemRef.current ||
-      dragMuebleRef.current
+      dragMuebleRef.current ||
+      dragAjusteVisualRef.current
     ) {
       return;
     }
@@ -2080,14 +2249,21 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     const pressedHabId =
       pointersRef.current.size === 1 ? detectarHabitacionEnPunto(e.clientX, e.clientY) : null;
 
-    if (modoMoverHabitaciones && pointersRef.current.size === 1 && pressedHabId && svgRef.current) {
+    const puedeArrastrarHab =
+      pointersRef.current.size === 1 &&
+      pressedHabId !== null &&
+      svgRef.current !== null &&
+      (modoMoverHabitaciones || (modoAjusteVisual && pressedHabId === habitacionSeleccionadaId));
+
+    if (puedeArrastrarHab && svgRef.current) {
       const hab = planta.habitaciones.find((h) => h.id === pressedHabId);
       const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
       if (hab && pt) {
         onSeleccionarHabitacion(hab.id);
         onSeleccionarElemento(null);
         onInicioInteraccion?.();
-        const cajaVis = obtenerCajaVisualHabitacion(hab, bloquearDibujoPlano);
+        const usarSoloVisual = bloquearDibujoPlano || modoAjusteVisual;
+        const cajaVis = obtenerCajaVisualHabitacion(hab, usarSoloVisual);
         dragHabRef.current = {
           habId: hab.id,
           pointerId: e.pointerId,
@@ -2097,7 +2273,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
         };
         setArrastrandoHabId(hab.id);
         setGuiasSnap({ x: null, y: null });
-        const geom = getGeometriaVisualHabitacion(hab, bloquearDibujoPlano);
+        const geom = getGeometriaVisualHabitacion(hab, usarSoloVisual);
         actualizarTooltipDesdeSvg(geom.centroEtiqueta.x, cajaVis.y, {
           modo: 'mover_habitacion',
           xCm: Math.round(cajaVis.x),
@@ -2118,7 +2294,8 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       dragHuecoRef.current ||
       resizeHuecoRef.current ||
       resizeElemRef.current ||
-      dragMuebleRef.current
+      dragMuebleRef.current ||
+      dragAjusteVisualRef.current
     ) {
       return;
     }
@@ -2131,17 +2308,19 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       const habActual = planta.habitaciones.find((h) => h.id === drag.habId) ?? drag.habInicial;
       const rawX = pt.x - drag.offsetX;
       const rawY = pt.y - drag.offsetY;
+      const usarSoloVisual = bloquearDibujoPlano || modoAjusteVisual;
+      const toleranciaSnap = modoAjusteVisual ? SNAP_AJUSTE_VISUAL_CM : 12;
       const snap = calcularSnapMagneticoHabitacion(
         habActual,
         rawX,
         rawY,
         planta.habitaciones,
-        12,
-        bloquearDibujoPlano,
+        toleranciaSnap,
+        usarSoloVisual,
       );
 
       setGuiasSnap({ x: snap.guiaX, y: snap.guiaY });
-      const movida: Habitacion = bloquearDibujoPlano
+      const movida: Habitacion = usarSoloVisual
         ? {
             ...habActual,
             geometriaDibujo: {
@@ -2153,8 +2332,8 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
         : { ...habActual, x: snap.x, y: snap.y };
       onActualizarHabitacion(movida);
 
-      const geom = getGeometriaVisualHabitacion(movida, bloquearDibujoPlano);
-      const cajaVis = obtenerCajaVisualHabitacion(movida, bloquearDibujoPlano);
+      const geom = getGeometriaVisualHabitacion(movida, usarSoloVisual);
+      const cajaVis = obtenerCajaVisualHabitacion(movida, usarSoloVisual);
       actualizarTooltipDesdeSvg(geom.centroEtiqueta.x, cajaVis.y, {
         modo: 'mover_habitacion',
         xCm: snap.x,
@@ -2223,7 +2402,8 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       dragHuecoRef.current ||
       resizeHuecoRef.current ||
       resizeElemRef.current ||
-      dragMuebleRef.current
+      dragMuebleRef.current ||
+      dragAjusteVisualRef.current
     ) {
       return;
     }
@@ -2261,8 +2441,16 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     setPaneando(false);
   };
 
+  const cmPorPx = Math.max(
+    viewBox.w / Math.max(1, svgSizePx.w),
+    viewBox.h / Math.max(1, svgSizePx.h),
+  );
   const handleVisualR = Math.max(4.5, Math.min(10, viewBox.w * 0.0085));
   const handleHitR = Math.max(16, viewBox.w * 0.028);
+  const ajusteCornerHitR = Math.max(14, 18 * cmPorPx);
+  const ajusteCornerVisR = Math.max(5.5, Math.min(13, 8.5 * cmPorPx));
+  const ajusteEdgeHitW = Math.max(18, 30 * cmPorPx);
+  const ajusteEdgeBarThick = Math.max(4.5, Math.min(10, 6.5 * cmPorPx));
 
   const etiquetaParedTooltip = (paredId: IdPared) => {
     if (!habitacionSeleccionada) return paredId;
@@ -2321,7 +2509,10 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
           onClick={() => {
             setModoMoverHabitaciones((prev) => {
               const next = !prev;
-              if (next) onSeleccionarElemento(null);
+              if (next) {
+                setModoAjusteVisual(false);
+                onSeleccionarElemento(null);
+              }
               return next;
             });
             setGuiasSnap({ x: null, y: null });
@@ -2386,11 +2577,54 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
           <span>Bloquear dibujo</span>
         </button>
 
-        {bloquearDibujoPlano && (
-          <div className="pointer-events-none inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/95 px-3 py-2 text-xs font-bold text-indigo-800 shadow-sm backdrop-blur">
-            <Lock className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
-            <span>Dibujo bloqueado · Medidas reales</span>
+        <button
+          type="button"
+          onClick={() => {
+            setModoAjusteVisual((prev) => {
+              const next = !prev;
+              if (next) {
+                setModoMoverHabitaciones(false);
+                onSeleccionarElemento(null);
+                onAsegurarBloqueoDibujoPlano();
+              }
+              return next;
+            });
+            setGuiasSnap({ x: null, y: null });
+          }}
+          aria-pressed={modoAjusteVisual}
+          title={
+            modoAjusteVisual
+              ? 'Salir de ajustar dibujo (visual)'
+              : 'Estirar, encoger y mover solo el dibujo visual sin modificar las medidas reales'
+          }
+          className={`pointer-events-auto inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold shadow-sm backdrop-blur transition ${
+            modoAjusteVisual
+              ? 'border-orange-500 bg-orange-500 text-white shadow-md hover:bg-orange-600'
+              : 'border-amber-300 bg-amber-50/95 text-amber-900 hover:bg-amber-100'
+          }`}
+        >
+          <SlidersHorizontal className="h-4 w-4" />
+          <span>Ajustar dibujo (visual)</span>
+          {modoAjusteVisual && (
+            <span className="ml-0.5 inline-flex items-center gap-0.5 rounded-md bg-white/25 px-1.5 py-0.5 text-[10px] font-extrabold">
+              <Magnet className="h-3 w-3" />
+              ON
+            </span>
+          )}
+        </button>
+
+        {modoAjusteVisual ? (
+          <div className="pointer-events-none inline-flex items-center gap-1.5 rounded-xl border border-orange-300 bg-orange-50/95 px-3 py-2 text-xs font-bold text-orange-900 shadow-sm backdrop-blur">
+            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-orange-600" />
+            <span>Editando solo el dibujo · Las medidas reales no cambian</span>
           </div>
+        ) : (
+          bloquearDibujoPlano && (
+            <div className="pointer-events-none inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/95 px-3 py-2 text-xs font-bold text-indigo-800 shadow-sm backdrop-blur">
+              <Lock className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+              <span>Dibujo bloqueado · Medidas reales</span>
+            </div>
+          )
         )}
 
         <div className="hidden sm:flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white/90 px-3 py-2 text-xs text-slate-600 shadow-sm backdrop-blur">
@@ -2398,7 +2632,11 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
           <span>·</span>
           <span>{planta.habitaciones.length} estancias</span>
           <span>·</span>
-          {modoMoverHabitaciones ? (
+          {modoAjusteVisual ? (
+            <span className="font-semibold text-orange-700">
+              Arrastra bordes, esquinas o interior (imán ≤ 10 cm)
+            </span>
+          ) : modoMoverHabitaciones ? (
             <span className="font-semibold text-amber-700">
               {bloquearDibujoPlano
                 ? 'Arrastra para ajustar solo la posición del dibujo (imán ≤ 12 cm)'
@@ -2430,7 +2668,23 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
               </div>
             )}
             <div className="whitespace-nowrap rounded-xl bg-slate-900/95 px-3 py-1.5 text-xs font-bold text-white shadow-lg ring-1 ring-white/15">
-              {tooltipArrastre.modo === 'mover_mueble' ? (
+              {tooltipArrastre.modo === 'ajuste_visual' ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="text-orange-300">
+                    Dibujo: {tooltipArrastre.anchoCm} × {tooltipArrastre.altoOFondoCm} cm
+                  </span>
+                  <span className="text-slate-500">·</span>
+                  <span className="text-sky-300">
+                    Real: {tooltipArrastre.anchoRealCm} × {tooltipArrastre.altoRealCm} cm
+                  </span>
+                  {tooltipArrastre.snapped && (
+                    <span className="ml-1 inline-flex items-center gap-0.5 rounded bg-orange-500/30 px-1.5 py-0.5 text-[10px] text-orange-200">
+                      <Magnet className="h-3 w-3" />
+                      Imán
+                    </span>
+                  )}
+                </span>
+              ) : tooltipArrastre.modo === 'mover_mueble' ? (
                 <span className="inline-flex items-center gap-1.5">
                   <span className="text-slate-200">{tooltipArrastre.nombreHab}</span>
                   <span className="text-slate-500">·</span>
@@ -2637,7 +2891,10 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
         <svg
           ref={svgRef}
           className={`h-full w-full flex-1 select-none ${
-            arrastrandoHuecoId || arrastrandoHabId || arrastrandoMuebleId
+            arrastrandoHuecoId ||
+            arrastrandoHabId ||
+            arrastrandoMuebleId ||
+            arrastrandoAjusteVisual
               ? 'cursor-grabbing'
               : paneando
                 ? 'cursor-grabbing'
@@ -2697,7 +2954,11 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                   points={polyPoints}
                   fill={hab.esExterior ? '#e7d7c1' : hab.sueloColorHex || '#D8C8B8'}
                   fillOpacity={seleccionada ? 0.95 : 0.78}
-                  className={modoMoverHabitaciones ? 'cursor-move' : 'cursor-pointer'}
+                  className={
+                    modoMoverHabitaciones || (modoAjusteVisual && seleccionada)
+                      ? 'cursor-move'
+                      : 'cursor-pointer'
+                  }
                 />
                 {hab.esExterior && (
                   <polygon
@@ -2710,10 +2971,14 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                 {seleccionada && (
                   <polygon
                     points={polyPoints}
-                    fill="rgba(14, 165, 233, 0.10)"
-                    stroke="#0284c7"
-                    strokeWidth={3}
-                    strokeDasharray="10 5"
+                    fill={
+                      modoAjusteVisual
+                        ? 'rgba(249, 115, 22, 0.10)'
+                        : 'rgba(14, 165, 233, 0.10)'
+                    }
+                    stroke={modoAjusteVisual ? '#ea580c' : '#0284c7'}
+                    strokeWidth={modoAjusteVisual ? 3.5 : 3}
+                    strokeDasharray={modoAjusteVisual ? '8 5' : '10 5'}
                     pointerEvents="none"
                   />
                 )}
@@ -2902,7 +3167,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                         <g
                           key={`dm-${seg.id}`}
                           transform={`translate(${lx}, ${ly})${vertical ? ' rotate(-90)' : ''}${hovered ? ' scale(1.08)' : ''}`}
-                          pointerEvents={modoMoverHabitaciones ? 'none' : 'auto'}
+                          pointerEvents={bloquearInteraccionElementos ? 'none' : 'auto'}
                           role="button"
                           style={{ cursor: modoMoverHabitaciones ? 'move' : 'pointer' }}
                           onPointerEnter={() => setCotaHover(hoverKey)}
@@ -3025,7 +3290,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                       />
                       <g
                         transform={`translate(${tx}, ${ty})${vertical ? ' rotate(-90)' : ''}${hovered ? ' scale(1.07)' : ''}`}
-                        pointerEvents={modoMoverHabitaciones ? 'none' : 'auto'}
+                        pointerEvents={bloquearInteraccionElementos ? 'none' : 'auto'}
                         role="button"
                         style={{ cursor: modoMoverHabitaciones ? 'move' : 'pointer' }}
                         onPointerEnter={() => setCotaHover(hoverKey)}
@@ -3088,7 +3353,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
 
           {/* 4B. Muebles a escala (debajo de puertas/ventanas/tiradores para no bloquear nunca huecos) */}
           {mostrarMuebles && (
-            <g pointerEvents={modoMoverHabitaciones ? 'none' : undefined}>
+            <g pointerEvents={bloquearInteraccionElementos ? 'none' : undefined}>
               {planta.habitaciones.map((hab) =>
                 hab.muebles.map((m) => {
                   const sel =
@@ -3196,7 +3461,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
 
           {/* 5. PRIORIDAD 1 y 0: Elementos arquitectónicos, puertas, ventanas y tiradores de la habitación seleccionada */}
           {habitacionSeleccionada && (
-            <g pointerEvents={modoMoverHabitaciones ? 'none' : undefined}>
+            <g pointerEvents={bloquearInteraccionElementos ? 'none' : undefined}>
               {habitacionSeleccionada.elementosArquitectonicos.map((el) => {
                 const isV = elementoEsVerticalEnPlanta(habitacionSeleccionada, el);
                 const wReal = isV ? el.fondoCm : el.anchoCm;
@@ -3467,7 +3732,131 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
               })}
             </g>
           )}
-          {/* 6. Guías discontinuas finas al acoplarse magnéticamente en modo Mover habitaciones */}
+
+          {/* 5B. Modo «Ajustar dibujo (solo visual)»: tiradores táctiles de bordes (4/6) y esquinas (4/6) */}
+          {modoAjusteVisual && habitacionSeleccionada && (() => {
+            const { bordes, esquinas } = obtenerTiradoresVisualesHabitacion(habitacionSeleccionada);
+            return (
+              <g key={`ajuste-visual-${habitacionSeleccionada.id}`}>
+                {/* Tiradores de borde (recortados ligeramente en los extremos para dar prioridad a las esquinas) */}
+                {bordes.map((b) => {
+                  const dx = b.x2 - b.x1;
+                  const dy = b.y2 - b.y1;
+                  const len = Math.max(1, Math.hypot(dx, dy));
+                  const ux = dx / len;
+                  const uy = dy / len;
+                  const trim = Math.min(len * 0.28, ajusteCornerHitR * 0.85);
+                  const hx1 = b.x1 + ux * trim;
+                  const hy1 = b.y1 + uy * trim;
+                  const hx2 = b.x2 - ux * trim;
+                  const hy2 = b.y2 - uy * trim;
+                  const barLen = Math.max(12, Math.min(len * 0.52, 38 * cmPorPx));
+                  const halfBar = barLen / 2;
+                  const bx = b.orientacion === 'horizontal' ? b.midX - halfBar : b.midX - ajusteEdgeBarThick / 2;
+                  const by = b.orientacion === 'horizontal' ? b.midY - ajusteEdgeBarThick / 2 : b.midY - halfBar;
+                  const bw = b.orientacion === 'horizontal' ? barLen : ajusteEdgeBarThick;
+                  const bh = b.orientacion === 'horizontal' ? ajusteEdgeBarThick : barLen;
+                  const cursor = b.orientacion === 'horizontal' ? 'ns-resize' : 'ew-resize';
+                  const anchorX = b.orientacion === 'vertical' ? b.midX : 0;
+                  const anchorY = b.orientacion === 'horizontal' ? b.midY : 0;
+
+                  return (
+                    <g
+                      key={`av-edge-${b.id}`}
+                      style={{ cursor }}
+                      onPointerDown={(e) =>
+                        handleAjusteVisualDown(
+                          e,
+                          b.paredVertical,
+                          b.paredHorizontal,
+                          anchorX,
+                          anchorY,
+                        )
+                      }
+                      onPointerMove={handleAjusteVisualMove}
+                      onPointerUp={handleAjusteVisualUp}
+                      onPointerCancel={handleAjusteVisualUp}
+                    >
+                      <title>{`Arrastra para ajustar solo el dibujo (${b.id})`}</title>
+                      <line
+                        x1={hx1}
+                        y1={hy1}
+                        x2={hx2}
+                        y2={hy2}
+                        stroke="transparent"
+                        strokeWidth={ajusteEdgeHitW}
+                        strokeLinecap="round"
+                      />
+                      <rect
+                        x={bx}
+                        y={by}
+                        width={bw}
+                        height={bh}
+                        rx={ajusteEdgeBarThick / 2}
+                        fill="#ea580c"
+                        stroke="#ffffff"
+                        strokeWidth={Math.max(1.2, 1.8 * cmPorPx)}
+                        pointerEvents="none"
+                      />
+                    </g>
+                  );
+                })}
+
+                {/* Tiradores de esquina (encima de los bordes, con rombo destacado en esquina interior de L) */}
+                {esquinas.map((eq) => (
+                  <g
+                    key={`av-corner-${eq.clave}`}
+                    style={{ cursor: eq.cursor }}
+                    onPointerDown={(e) =>
+                      handleAjusteVisualDown(
+                        e,
+                        eq.paredVertical,
+                        eq.paredHorizontal,
+                        eq.x,
+                        eq.y,
+                      )
+                    }
+                    onPointerMove={handleAjusteVisualMove}
+                    onPointerUp={handleAjusteVisualUp}
+                    onPointerCancel={handleAjusteVisualUp}
+                  >
+                    <title>
+                      {eq.esEsquinaInteriorL
+                        ? 'Esquina interior del recorte L (solo dibujo)'
+                        : 'Arrastra la esquina para ajustar solo el dibujo'}
+                    </title>
+                    <circle cx={eq.x} cy={eq.y} r={ajusteCornerHitR} fill="transparent" />
+                    {eq.esEsquinaInteriorL ? (
+                      <rect
+                        x={eq.x - ajusteCornerVisR}
+                        y={eq.y - ajusteCornerVisR}
+                        width={ajusteCornerVisR * 2}
+                        height={ajusteCornerVisR * 2}
+                        rx={2 * cmPorPx}
+                        fill="#f97316"
+                        stroke="#ffffff"
+                        strokeWidth={Math.max(1.5, 2.2 * cmPorPx)}
+                        transform={`rotate(45 ${eq.x} ${eq.y})`}
+                        pointerEvents="none"
+                      />
+                    ) : (
+                      <circle
+                        cx={eq.x}
+                        cy={eq.y}
+                        r={ajusteCornerVisR}
+                        fill="#ffffff"
+                        stroke="#ea580c"
+                        strokeWidth={Math.max(1.8, 2.6 * cmPorPx)}
+                        pointerEvents="none"
+                      />
+                    )}
+                  </g>
+                ))}
+              </g>
+            );
+          })()}
+
+          {/* 6. Guías discontinuas finas al acoplarse magnéticamente */}
           {(guiasSnap.x || guiasSnap.y) && (
             <g pointerEvents="none">
               {guiasSnap.x && (
@@ -3476,8 +3865,8 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                   y1={guiasSnap.x.inicio}
                   x2={guiasSnap.x.coord}
                   y2={guiasSnap.x.fin}
-                  stroke="#f59e0b"
-                  strokeWidth={2}
+                  stroke={modoAjusteVisual ? '#ea580c' : '#f59e0b'}
+                  strokeWidth={modoAjusteVisual ? Math.max(1.4, 1.8 * cmPorPx) : 2}
                   strokeDasharray="6 4"
                 />
               )}
@@ -3487,8 +3876,8 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                   y1={guiasSnap.y.coord}
                   x2={guiasSnap.y.fin}
                   y2={guiasSnap.y.coord}
-                  stroke="#f59e0b"
-                  strokeWidth={2}
+                  stroke={modoAjusteVisual ? '#ea580c' : '#f59e0b'}
+                  strokeWidth={modoAjusteVisual ? Math.max(1.4, 1.8 * cmPorPx) : 2}
                   strokeDasharray="6 4"
                 />
               )}

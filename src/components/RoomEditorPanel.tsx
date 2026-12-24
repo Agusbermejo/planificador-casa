@@ -15,6 +15,7 @@ import {
   RefreshCw,
   RotateCw,
   Scissors,
+  SlidersHorizontal,
   Square,
   Trash2,
   Unlock,
@@ -35,6 +36,7 @@ import {
   ElementoArquitectonico,
   ElementoSeleccionado,
   EsquinaRecorte,
+  GeometriaDibujoHabitacion,
   Habitacion,
   IdPared,
   InstalacionElectrica,
@@ -83,6 +85,12 @@ import {
   aplicarRedimensionadoRigidoEnPlanta,
 } from '../utils/desplazamientoRigido';
 import {
+  MIN_ALA_L_VISUAL_CM,
+  MIN_DIM_VISUAL_CM,
+  MIN_RECORTE_VISUAL_CM,
+  sanearGeometriaDibujoVisual,
+} from '../utils/ajusteVisualPlano';
+import {
   PLANTILLAS_MUEBLES,
   PlantillaMueble,
   crearMuebleDesdePlantilla,
@@ -102,6 +110,7 @@ interface RoomEditorPanelProps {
   bloquearDibujoPlano: boolean;
   onToggleBloquearDibujoPlano: () => void;
   onReajustarDibujoAMedidasReales: () => void;
+  onRestaurarDibujoHabitacion: (habId: string) => void;
   onDividirHabitacion: (habId: string, opciones: OpcionesDivisionHabitacion) => void;
   elementoSeleccionado?: ElementoSeleccionado | null;
   onSeleccionarElemento?: (sel: ElementoSeleccionado | null) => void;
@@ -515,6 +524,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
   bloquearDibujoPlano,
   onToggleBloquearDibujoPlano,
   onReajustarDibujoAMedidasReales,
+  onRestaurarDibujoHabitacion,
   onDividirHabitacion,
   elementoSeleccionado,
   onSeleccionarElemento,
@@ -530,6 +540,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
   onCerrarMovil,
 }) => {
   const [dimensionesAbiertas, setDimensionesAbiertas] = useState(true);
+  const [ajusteVisualAbierto, setAjusteVisualAbierto] = useState(false);
   const [modalDividirAbierto, setModalDividirAbierto] = useState(false);
   const [modoRedimensionado, setModoRedimensionado] = useState<ModoRedimensionado>('pegadas');
 
@@ -705,6 +716,20 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
   const patchHab = (parcial: Partial<Habitacion>) => {
     if (!habitacion) return;
     onActualizarHabitacion(construirHabitacionEditada(habitacion, parcial));
+  };
+
+  const patchGeometriaDibujo = (parcialGd: Partial<GeometriaDibujoHabitacion>) => {
+    if (!habitacion) return;
+    const baseGd = habitacion.geometriaDibujo ?? crearInstantaneaGeometriaDibujo(habitacion);
+    const combinada: GeometriaDibujoHabitacion = {
+      ...baseGd,
+      ...parcialGd,
+    };
+    const saneada = sanearGeometriaDibujoVisual(combinada, baseGd);
+    onActualizarHabitacion({
+      ...habitacion,
+      geometriaDibujo: saneada,
+    });
   };
 
   const patchMedidaRigida = (parcial: Partial<Habitacion>) => {
@@ -1394,50 +1419,22 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                           </div>
                         </div>
                       </div>
-                      <DecimalField
-                        label={bloquearDibujoPlano ? 'Posición X (dibujo)' : 'Posición X'}
-                        value={
-                          bloquearDibujoPlano
-                            ? (habitacion.geometriaDibujo?.x ?? habitacion.x)
-                            : habitacion.x
-                        }
-                        onChange={(v) => {
-                          if (bloquearDibujoPlano) {
-                            patchHab({
-                              geometriaDibujo: {
-                                ...(habitacion.geometriaDibujo ??
-                                  crearInstantaneaGeometriaDibujo(habitacion)),
-                                x: v,
-                              },
-                            });
-                          } else {
-                            patchHab({ x: v });
-                          }
-                        }}
-                        resetKey={habitacion.id}
-                      />
-                      <DecimalField
-                        label={bloquearDibujoPlano ? 'Posición Y (dibujo)' : 'Posición Y'}
-                        value={
-                          bloquearDibujoPlano
-                            ? (habitacion.geometriaDibujo?.y ?? habitacion.y)
-                            : habitacion.y
-                        }
-                        onChange={(v) => {
-                          if (bloquearDibujoPlano) {
-                            patchHab({
-                              geometriaDibujo: {
-                                ...(habitacion.geometriaDibujo ??
-                                  crearInstantaneaGeometriaDibujo(habitacion)),
-                                y: v,
-                              },
-                            });
-                          } else {
-                            patchHab({ y: v });
-                          }
-                        }}
-                        resetKey={habitacion.id}
-                      />
+                      {!bloquearDibujoPlano && (
+                        <>
+                          <DecimalField
+                            label="Posición X"
+                            value={habitacion.x}
+                            onChange={(v) => patchHab({ x: v })}
+                            resetKey={habitacion.id}
+                          />
+                          <DecimalField
+                            label="Posición Y"
+                            value={habitacion.y}
+                            onChange={(v) => patchHab({ y: v })}
+                            resetKey={habitacion.id}
+                          />
+                        </>
+                      )}
                       <DecimalField
                         label="Altura techo"
                         value={habitacion.alturaTechoCm}
@@ -1455,6 +1452,131 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                         <span>Es exterior</span>
                       </label>
                     </div>
+
+                    {bloquearDibujoPlano && (() => {
+                      const gd =
+                        habitacion.geometriaDibujo ?? crearInstantaneaGeometriaDibujo(habitacion);
+                      const minRecW = gd.recorte
+                        ? Math.max(10, Math.min(MIN_RECORTE_VISUAL_CM, gd.recorte.anchoCm))
+                        : MIN_RECORTE_VISUAL_CM;
+                      const minRecL = gd.recorte
+                        ? Math.max(10, Math.min(MIN_RECORTE_VISUAL_CM, gd.recorte.largoCm))
+                        : MIN_RECORTE_VISUAL_CM;
+                      const minAlaW = gd.recorte
+                        ? Math.max(
+                            10,
+                            Math.min(MIN_ALA_L_VISUAL_CM, gd.anchoCm - gd.recorte.anchoCm),
+                          )
+                        : MIN_ALA_L_VISUAL_CM;
+                      const minAlaL = gd.recorte
+                        ? Math.max(
+                            10,
+                            Math.min(MIN_ALA_L_VISUAL_CM, gd.largoCm - gd.recorte.largoCm),
+                          )
+                        : MIN_ALA_L_VISUAL_CM;
+                      const minAnchoVis = gd.recorte
+                        ? Math.max(MIN_DIM_VISUAL_CM, minRecW + minAlaW)
+                        : MIN_DIM_VISUAL_CM;
+                      const minLargoVis = gd.recorte
+                        ? Math.max(MIN_DIM_VISUAL_CM, minRecL + minAlaL)
+                        : MIN_DIM_VISUAL_CM;
+
+                      return (
+                        <div className="overflow-hidden rounded-xl border border-orange-200 bg-orange-50/60">
+                          <button
+                            type="button"
+                            onClick={() => setAjusteVisualAbierto((v) => !v)}
+                            className="flex min-h-[38px] w-full items-center justify-between px-3 py-1.5 text-left text-[11px] font-bold uppercase tracking-wide text-orange-900 hover:bg-orange-100/70"
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              {ajusteVisualAbierto ? (
+                                <ChevronDown className="h-3.5 w-3.5 text-orange-600" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5 text-orange-600" />
+                              )}
+                              <SlidersHorizontal className="h-3.5 w-3.5 text-orange-600" />
+                              <span>Ajuste visual del plano</span>
+                            </span>
+                            <span className="font-mono text-[10.5px] font-semibold text-orange-700">
+                              {gd.anchoCm} × {gd.largoCm}
+                            </span>
+                          </button>
+
+                          {ajusteVisualAbierto && (
+                            <div className="space-y-2.5 border-t border-orange-200 bg-white p-2.5">
+                              <p className="text-[10.5px] leading-snug text-orange-800">
+                                Modifica solo cómo se dibuja esta estancia en Planta 2D y 3D. No
+                                altera las medidas reales ni el Alzado 2D.
+                              </p>
+                              <div className="grid grid-cols-2 gap-2">
+                                <DecimalField
+                                  label="X visual"
+                                  value={gd.x}
+                                  onChange={(v) => patchGeometriaDibujo({ x: v })}
+                                  resetKey={habitacion.id}
+                                />
+                                <DecimalField
+                                  label="Y visual"
+                                  value={gd.y}
+                                  onChange={(v) => patchGeometriaDibujo({ y: v })}
+                                  resetKey={habitacion.id}
+                                />
+                                <DecimalField
+                                  label="Ancho visual"
+                                  value={gd.anchoCm}
+                                  min={minAnchoVis}
+                                  onChange={(v) => patchGeometriaDibujo({ anchoCm: v })}
+                                  resetKey={habitacion.id}
+                                />
+                                <DecimalField
+                                  label="Largo visual"
+                                  value={gd.largoCm}
+                                  min={minLargoVis}
+                                  onChange={(v) => patchGeometriaDibujo({ largoCm: v })}
+                                  resetKey={habitacion.id}
+                                />
+                                {gd.recorte && (
+                                  <>
+                                    <DecimalField
+                                      label="Ancho recorte visual"
+                                      value={gd.recorte.anchoCm}
+                                      min={minRecW}
+                                      max={Math.max(minRecW, gd.anchoCm - minAlaW)}
+                                      onChange={(v) =>
+                                        patchGeometriaDibujo({
+                                          recorte: { ...gd.recorte!, anchoCm: v },
+                                        })
+                                      }
+                                      resetKey={habitacion.id}
+                                    />
+                                    <DecimalField
+                                      label="Largo recorte visual"
+                                      value={gd.recorte.largoCm}
+                                      min={minRecL}
+                                      max={Math.max(minRecL, gd.largoCm - minAlaL)}
+                                      onChange={(v) =>
+                                        patchGeometriaDibujo({
+                                          recorte: { ...gd.recorte!, largoCm: v },
+                                        })
+                                      }
+                                      resetKey={habitacion.id}
+                                    />
+                                  </>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => onRestaurarDibujoHabitacion(habitacion.id)}
+                                className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg border border-orange-300 bg-orange-50 px-2.5 py-1.5 text-[11px] font-bold text-orange-800 transition hover:bg-orange-100"
+                              >
+                                <RefreshCw className="h-3.5 w-3.5" />
+                                <span>Restaurar dibujo de esta habitación a sus medidas reales</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     <button
                       type="button"

@@ -248,4 +248,25 @@ La aplicación incorpora un módulo de cálculo automático de superficies en ti
   - Reasigna muebles, elementos libres y `zonasTecho` a la mitad donde cae su centro trasladando sus coordenadas al nuevo origen (y recortando `zonasTecho` al perímetro de la nueva habitación).
   - La división completa se registra como un único paso atómico en **Deshacer (`Ctrl+Z`)**.
 
+---
 
+## 16. Modo «Ajustar dibujo (solo visual)» en Planta 2D
+
+- **Activación y seguridad automática:**
+  - Botón/interruptor **«Ajustar dibujo (visual)»** en color naranja/ámbar en la barra superior de la Planta 2D (mutuamente excluyente con *«Mover habitaciones»*), acompañado de un banner discreto cuando está activo: **«Editando solo el dibujo · Las medidas reales no cambian»**.
+  - Si `bloquearDibujoPlano` estaba desactivado al activarlo, se activa automáticamente y guarda la instantánea inicial en `geometriaDibujo` de todas las habitaciones que aún no la tengan.
+  - Si se desactiva manualmente *«Bloquear dibujo»*, el modo *«Ajustar dibujo (visual)»* se cierra automáticamente.
+  - Regla estricta: mientras este modo esté activo, se desactiva la interacción directa con cotas azules, puertas, ventanas, elementos y muebles (`pointerEvents: "none"`), y ninguna acción puede modificar `x`, `y`, `anchoCm`, `largoCm` ni `recorte` reales, ni Superficies, ni la Calculadora de pintura, ni el Alzado de Pared 2D.
+- **Manipulación directa en Planta 2D (ratón y táctil en iPad):**
+  - Al seleccionar una habitación se muestran tiradores naranjas con área táctil dinámica `>= 24 px` en pantalla (escalada con `cmPorPx` según el zoom actual, `stopPropagation()` y `setPointerCapture` para no mover el lienzo):
+    - **Bordes:** `4` lados en habitaciones rectangulares y `6` lados en habitaciones en L (incluidos `recorte_h` y `recorte_v`), recortados ligeramente en los extremos para priorizar las esquinas.
+    - **Esquinas:** `4` en rectangulares y `6` en L, destacando con un **rombo naranja** la esquina interior del recorte para ajustar ambos lados a la vez.
+    - **Interior:** arrastrando dentro de la habitación seleccionada se desplaza únicamente `geometriaDibujo.x` e `y` (tocar otra habitación la selecciona; arrastrar fuera o pellizcar con dos dedos mantiene el paneo/zoom).
+  - **Imán magnético a `≤ 10 cm`** en coordenadas del dibujo contra paredes paralelas de habitaciones vecinas, mostrando líneas guía finas discontinuas naranjas.
+  - **Límites seguros:** impide tamaños visuales `< 40 cm` y evita que el recorte o las alas de una habitación en L colapsen (`MIN_RECORTE_VISUAL_CM = 20`, `MIN_ALA_L_VISUAL_CM = 40`).
+- **Sincronización en vivo y ajuste numérico en Editor:**
+  - Las etiquetas azules y el rótulo de `m²` siguen mostrando siempre las **medidas reales** mientras puertas, ventanas, elementos y muebles se reescalan proporcionalmente en tiempo real con `realAVisualEnHabitacion` (en Planta 2D y Vista 3D).
+  - Tooltip en vivo diferenciando `Dibujo: W × H cm · Real: W × H cm` + insignia **«Imán»** al acoplar.
+  - En el Panel Editor (*Dimensiones y forma*, visible solo cuando `bloquearDibujoPlano` está activo), desplegable compacto **«Ajuste visual del plano»** con campos numéricos de `geometriaDibujo` (`X visual`, `Y visual`, `Ancho visual`, `Largo visual` y `Ancho/Largo recorte visual` en L) y botón **«Restaurar dibujo de esta habitación a sus medidas reales»** (conservando la posición visual `x/y`).
+  - La cámara de Planta 2D solo se reinicia al cambiar de planta (evitando saltos al estirar o mover habitaciones del perímetro exterior).
+  - Todas las acciones (arrastre de bordes, esquinas, interior, edición numérica y restauración) son 100 % compatibles con **Deshacer (`Ctrl+Z`)**.

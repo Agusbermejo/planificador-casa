@@ -377,6 +377,67 @@ export default function App() {
     }
   };
 
+  const handleAsegurarBloqueoDibujoPlano = () => {
+    if (!proyecto) return;
+    const yaBloqueado = Boolean(proyecto.bloquearDibujoPlano);
+    const faltaAlgunSnapshot = proyecto.plantas.some((p) =>
+      p.habitaciones.some((h) => !h.geometriaDibujo),
+    );
+    if (yaBloqueado && !faltaAlgunSnapshot) {
+      return;
+    }
+    const plantasConSnapshot = proyecto.plantas.map((p) => ({
+      ...p,
+      habitaciones: p.habitaciones.map((h) => ({
+        ...h,
+        geometriaDibujo: h.geometriaDibujo ?? crearInstantaneaGeometriaDibujo(h),
+      })),
+    }));
+    aplicarCambioProyecto(
+      {
+        ...proyecto,
+        bloquearDibujoPlano: true,
+        plantas: plantasConSnapshot,
+      },
+      'bloquear-dibujo',
+    );
+    if (!yaBloqueado) {
+      mostrarToast('Dibujo bloqueado automáticamente · Solo cambias el dibujo visual.');
+    }
+  };
+
+  const handleRestaurarDibujoHabitacion = (habId: string) => {
+    if (!proyecto || !plantaActiva) return;
+    const hab = plantaActiva.habitaciones.find((h) => h.id === habId);
+    if (!hab) return;
+
+    const xVis = hab.geometriaDibujo?.x ?? hab.x;
+    const yVis = hab.geometriaDibujo?.y ?? hab.y;
+    const geometriaRestaurada = {
+      x: xVis,
+      y: yVis,
+      anchoCm: hab.anchoCm,
+      largoCm: hab.largoCm,
+      ...(hab.forma === 'L' && hab.recorte ? { recorte: { ...hab.recorte } } : {}),
+    };
+
+    // Sin clave de agrupación para que pueda revertirse en un único paso con Deshacer (Ctrl+Z)
+    aplicarCambioProyecto({
+      ...proyecto,
+      plantas: proyecto.plantas.map((p) =>
+        p.id === plantaActiva.id
+          ? {
+              ...p,
+              habitaciones: p.habitaciones.map((h) =>
+                h.id === habId ? { ...h, geometriaDibujo: geometriaRestaurada } : h,
+              ),
+            }
+          : p,
+      ),
+    });
+    mostrarToast(`Dibujo de «${hab.nombre}» restaurado a sus medidas reales.`);
+  };
+
   const handleReajustarDibujoAMedidasReales = () => {
     if (!proyecto) return;
     if (
@@ -564,6 +625,7 @@ export default function App() {
               bloquearDibujoPlano={bloquearDibujoPlano}
               onToggleBloquearDibujoPlano={handleToggleBloquearDibujoPlano}
               onReajustarDibujoAMedidasReales={handleReajustarDibujoAMedidasReales}
+              onRestaurarDibujoHabitacion={handleRestaurarDibujoHabitacion}
               onDividirHabitacion={handleDividirHabitacion}
               elementoSeleccionado={elementoSeleccionado}
               onSeleccionarElemento={setElementoSeleccionado}
@@ -598,6 +660,7 @@ export default function App() {
                 bloquearDibujoPlano={bloquearDibujoPlano}
                 onToggleBloquearDibujoPlano={handleToggleBloquearDibujoPlano}
                 onReajustarDibujoAMedidasReales={handleReajustarDibujoAMedidasReales}
+                onRestaurarDibujoHabitacion={handleRestaurarDibujoHabitacion}
                 onDividirHabitacion={handleDividirHabitacion}
                 elementoSeleccionado={elementoSeleccionado}
                 onSeleccionarElemento={setElementoSeleccionado}
@@ -628,6 +691,7 @@ export default function App() {
               onCambiarOrientacion={handleCambiarOrientacion}
               bloquearDibujoPlano={bloquearDibujoPlano}
               onToggleBloquearDibujoPlano={handleToggleBloquearDibujoPlano}
+              onAsegurarBloqueoDibujoPlano={handleAsegurarBloqueoDibujoPlano}
               elementoSeleccionado={elementoSeleccionado}
               onSeleccionarElemento={setElementoSeleccionado}
               mostrarMuebles={mostrarMuebles}
