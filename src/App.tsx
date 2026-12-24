@@ -28,6 +28,7 @@ import {
 } from './utils/storage';
 import { usePwaStatus } from './hooks/usePwaStatus';
 import { normalizarGrados } from './utils/orientacion';
+import { OpcionesDivisionHabitacion, dividirHabitacion } from './utils/dividirHabitacion';
 import { EmptyState } from './components/EmptyState';
 import { TopBar } from './components/TopBar';
 import { BottomNav } from './components/BottomNav';
@@ -407,6 +408,30 @@ export default function App() {
     mostrarToast('Dibujo reajustado a las medidas reales (reversible con Deshacer).');
   };
 
+  const handleDividirHabitacion = (habId: string, opciones: OpcionesDivisionHabitacion) => {
+    if (!proyecto || !plantaActiva) return;
+    const habOriginal = plantaActiva.habitaciones.find((h) => h.id === habId);
+    if (!habOriginal) return;
+
+    const [hab1, hab2] = dividirHabitacion(habOriginal, opciones, plantaActiva.id);
+    const nuevasHabitaciones = plantaActiva.habitaciones.flatMap((h) =>
+      h.id === habId ? [hab1, hab2] : [h],
+    );
+
+    // Sin clave de agrupación para que quede como un único paso limpio en Deshacer (Ctrl+Z)
+    aplicarCambioProyecto({
+      ...proyecto,
+      plantas: proyecto.plantas.map((p) =>
+        p.id === plantaActiva.id ? { ...p, habitaciones: nuevasHabitaciones } : p,
+      ),
+    });
+    setHabitacionSeleccionadaId(hab1.id);
+    setElementoSeleccionado(null);
+    mostrarToast(
+      `«${habOriginal.nombre}» dividida en «${hab1.nombre}» y «${hab2.nombre}» (reversible con Deshacer).`,
+    );
+  };
+
   const handleAnadirHabitacion = () => {
     if (!proyecto || !plantaActiva) return;
     const nueva = crearHabitacionNueva(
@@ -539,6 +564,7 @@ export default function App() {
               bloquearDibujoPlano={bloquearDibujoPlano}
               onToggleBloquearDibujoPlano={handleToggleBloquearDibujoPlano}
               onReajustarDibujoAMedidasReales={handleReajustarDibujoAMedidasReales}
+              onDividirHabitacion={handleDividirHabitacion}
               elementoSeleccionado={elementoSeleccionado}
               onSeleccionarElemento={setElementoSeleccionado}
               focoCampo={focoCampo}
@@ -572,6 +598,7 @@ export default function App() {
                 bloquearDibujoPlano={bloquearDibujoPlano}
                 onToggleBloquearDibujoPlano={handleToggleBloquearDibujoPlano}
                 onReajustarDibujoAMedidasReales={handleReajustarDibujoAMedidasReales}
+                onDividirHabitacion={handleDividirHabitacion}
                 elementoSeleccionado={elementoSeleccionado}
                 onSeleccionarElemento={setElementoSeleccionado}
                 focoCampo={focoCampo}

@@ -226,3 +226,26 @@ La aplicación incorpora un módulo de cálculo automático de superficies en ti
   - El modo **«Mover habitaciones»** (y los campos `Posición X/Y (dibujo)` del Editor) actualiza únicamente `geometriaDibujo.x` e `y` sin tocar medidas reales.
   - Botón secundario **«Reajustar dibujo a medidas reales»** con confirmación previa y compatible con **Deshacer** (`Ctrl+Z`).
 
+---
+
+## 15. Herramienta «Dividir habitación»
+
+- **Interfaz en el Panel Editor (cómoda en iPad):**
+  - Botón **«Dividir habitación»** dentro de *Dimensiones y forma* de la habitación seleccionada.
+  - Abre el modal táctil `DividirHabitacionModal` con:
+    - Selector de dirección: **«Corte horizontal (Arriba / Abajo)»** o **«Corte vertical (Izquierda / Derecha)»**.
+    - **Vista previa SVG en vivo** diferenciando claramente qué parte queda arriba/abajo o izquierda/derecha, nombres en directo y dimensiones resultantes (`W × H cm`).
+    - Deslizador y campo numérico (`inputMode="decimal"`) en `cm` para la medida de la primera parte (por defecto `50 %`, acotado para que ninguna parte quede con menos de **`30 cm`**).
+    - Nombres editables pre-rellenados (`"[Nombre] 1"` y `"[Nombre] 2"`).
+    - Casilla **«Unión abierta sin tabique»** (marcada por defecto): asigna `tipo: "abierta"` a las dos paredes enfrentadas en el corte para que en 3D el paso sea diáfano y en Superficies/Pintura no sume pared inexistente.
+- **Lógica geométrica y compatibilidad con `casa.json` / `bloquearDibujoPlano`:**
+  - Reemplaza la habitación original en su misma posición por dos habitaciones rectangulares independientes contiguas conservando exactamente el perímetro exterior original (`x + xCorteCm` y `anchoOriginal - xCorteCm` en vertical; `y + yCorteCm` y `largoOriginal - yCorteCm` en horizontal).
+  - Si la habitación tiene `geometriaDibujo`, divide también `geometriaDibujo` con la misma proporción (`xCorteCm / anchoOriginal` o `yCorteCm / largoOriginal`) o por su corte natural visual en L, para encajar exactamente en el hueco congelado sin mover ni `1 mm` a las vecinas.
+  - En **habitaciones en L**, el corte se alinea automáticamente a la línea natural del recorte para generar dos rectángulos limpios sin polígonos rotos (mostrando aviso y bloqueando la dirección si algún ala quedara `< 30 cm`). Con *«Unión abierta sin tabique»* activa, la pared del brazo largo que combina un tramo exterior del recorte con la unión se configura como `tipo: "parcial"` (`tramoAbiertoCm` igual al tramo de unión) para conservar el tabique exterior y abrir exactamente el paso.
+- **Herencia automática y Deshacer:**
+  - Copia en ambas estancias `tipo`, `esExterior`, `alturaTechoCm`, `colorTechoHex`/`techoColorHex`, `sueloColorHex`, `medidaConfirmada`, `alturaTechoConfirmada`, `notas`, `grupoHabitacion` y los colores/tipos de las paredes exteriores correspondientes (acotando `tramoAbiertoCm` en paredes parciales divididas).
+  - Reasigna puertas, ventanas, instalaciones en pared y elementos anclados a pared proyectando sus coordenadas reales de planta sobre los nuevos segmentos (recalculando `posicionCm` / `posicionParedCm` y acotando si hace falta para no sobresalir del muro, respetando los sentidos inversos de `sur` y `oeste`).
+  - Reasigna muebles, elementos libres y `zonasTecho` a la mitad donde cae su centro trasladando sus coordenadas al nuevo origen (y recortando `zonasTecho` al perímetro de la nueva habitación).
+  - La división completa se registra como un único paso atómico en **Deshacer (`Ctrl+Z`)**.
+
+

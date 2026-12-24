@@ -14,6 +14,7 @@ import {
   Plus,
   RefreshCw,
   RotateCw,
+  Scissors,
   Square,
   Trash2,
   Unlock,
@@ -87,7 +88,9 @@ import {
   crearMuebleDesdePlantilla,
   detectarConflictosMueble,
 } from '../utils/muebles';
+import { OpcionesDivisionHabitacion } from '../utils/dividirHabitacion';
 import { generarId } from '../utils/storage';
+import { DividirHabitacionModal } from './DividirHabitacionModal';
 
 interface RoomEditorPanelProps {
   planta: Planta;
@@ -99,6 +102,7 @@ interface RoomEditorPanelProps {
   bloquearDibujoPlano: boolean;
   onToggleBloquearDibujoPlano: () => void;
   onReajustarDibujoAMedidasReales: () => void;
+  onDividirHabitacion: (habId: string, opciones: OpcionesDivisionHabitacion) => void;
   elementoSeleccionado?: ElementoSeleccionado | null;
   onSeleccionarElemento?: (sel: ElementoSeleccionado | null) => void;
   focoCampo?: SolicitudFocoCampo | null;
@@ -511,6 +515,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
   bloquearDibujoPlano,
   onToggleBloquearDibujoPlano,
   onReajustarDibujoAMedidasReales,
+  onDividirHabitacion,
   elementoSeleccionado,
   onSeleccionarElemento,
   focoCampo,
@@ -525,7 +530,12 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
   onCerrarMovil,
 }) => {
   const [dimensionesAbiertas, setDimensionesAbiertas] = useState(true);
+  const [modalDividirAbierto, setModalDividirAbierto] = useState(false);
   const [modoRedimensionado, setModoRedimensionado] = useState<ModoRedimensionado>('pegadas');
+
+  useEffect(() => {
+    setModalDividirAbierto(false);
+  }, [habitacion?.id, planta.id]);
   const [anclaHorizontal, setAnclaHorizontal] = useState<AnclaHorizontal>('derecho');
   const [anclaVertical, setAnclaVertical] = useState<AnclaVertical>('inferior');
   const [campoResaltado, setCampoResaltado] = useState<CampoMedidaHabitacion | null>(null);
@@ -1445,6 +1455,15 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                         <span>Es exterior</span>
                       </label>
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setModalDividirAbierto(true)}
+                      className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-sky-200 bg-sky-50/80 px-3 py-2 text-xs font-bold text-sky-800 transition hover:bg-sky-100"
+                    >
+                      <Scissors className="h-4 w-4 text-sky-600" />
+                      <span>Dividir habitación</span>
+                    </button>
                   </div>
                 )}
               </div>
@@ -3263,6 +3282,18 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
           </>
         )}
       </div>
+
+      {modalDividirAbierto && habitacion && (
+        <DividirHabitacionModal
+          habitacion={habitacion}
+          bloquearDibujoPlano={bloquearDibujoPlano}
+          onCancelar={() => setModalDividirAbierto(false)}
+          onConfirmar={(opciones) => {
+            onDividirHabitacion(habitacion.id, opciones);
+            setModalDividirAbierto(false);
+          }}
+        />
+      )}
     </aside>
   );
 };
