@@ -3,12 +3,19 @@ import {
   AlignHorizontalJustifyCenter,
   AlertTriangle,
   Armchair,
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ArrowUpDown,
   ChevronDown,
   ChevronRight,
   Copy,
   DoorOpen,
+  FlipHorizontal2,
   Layers,
   Lock,
+  Maximize2,
   Paintbrush,
   Palette,
   Plus,
@@ -25,24 +32,32 @@ import {
 } from 'lucide-react';
 import {
   AnclajeElemento,
+  BarandillaEscalera,
   CampoMedidaHabitacion,
   CategoriaMueble,
   DeslizamientoCorredera,
+  ETIQUETAS_BARANDILLA_ESCALERA,
   ETIQUETAS_CATEGORIA_MUEBLE,
   ETIQUETAS_ELEMENTO,
+  ETIQUETAS_FORMA_ESCALERA,
   ETIQUETAS_INSTALACION,
+  ETIQUETAS_MODO_ESCALERA,
   ETIQUETAS_TIPO_HABITACION,
   ETIQUETAS_USO_PINTURA,
   ElementoArquitectonico,
   ElementoSeleccionado,
+  Escalera,
   EsquinaRecorte,
+  FormaEscalera,
   GeometriaDibujoHabitacion,
   Habitacion,
   IdPared,
   InstalacionElectrica,
   LadoBisagra,
+  ModoSentidoEscalera,
   Mueble,
   MuestraPintura,
+  OrientacionEscaleraGrados,
   ParedInstalacion,
   Planta,
   Puerta,
@@ -108,6 +123,13 @@ import {
   obtenerHuecosEfectivosHabitacion,
   obtenerParedesCompartidasDePared,
 } from '../utils/paredesCompartidas';
+import {
+  GROSOR_FORJADO_ESCALERA_CM,
+  ajustarEscaleraAHabitacion,
+  calcularGeometriaEscalera,
+  crearEscaleraDesdeElementoAntiguo,
+  crearEscaleraNueva,
+} from '../utils/escaleras';
 import { generarId } from '../utils/storage';
 import { DividirHabitacionModal } from './DividirHabitacionModal';
 
@@ -572,6 +594,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
     puertas: false,
     ventanas: false,
     instalaciones: false,
+    escaleras: false,
     elementos: false,
     muebles: false,
   });
@@ -640,6 +663,7 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
       instalacion: 'instalaciones',
       elemento: 'elementos',
       mueble: 'muebles',
+      escalera: 'escaleras',
     };
     const sec = mapSeccion[elementoSeleccionado.tipo];
     setSecciones((s) => ({ ...s, [sec]: true }));
@@ -1140,6 +1164,25 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
     };
     patchHab({ muebles: [...habitacion.muebles, copia] });
     abrirFichaNueva('muebles', copia.id, 'mueble');
+  };
+
+  const addEscalera = () => {
+    if (!habitacion) return;
+    const nueva = crearEscaleraNueva(habitacion, planta.orden);
+    patchHab({ escaleras: [...(habitacion.escaleras ?? []), nueva] });
+    abrirFichaNueva('escaleras', nueva.id, 'escalera');
+  };
+
+  const migrarElementoEscalera = (el: ElementoArquitectonico) => {
+    if (!habitacion) return;
+    const convertida = crearEscaleraDesdeElementoAntiguo(el, habitacion, planta.orden);
+    patchHab({
+      elementosArquitectonicos: habitacion.elementosArquitectonicos.filter(
+        (item) => item.id !== el.id,
+      ),
+      escaleras: [...(habitacion.escaleras ?? []), convertida],
+    });
+    abrirFichaNueva('escaleras', convertida.id, 'escalera');
   };
 
   return (
@@ -3313,6 +3356,440 @@ export const RoomEditorPanel: React.FC<RoomEditorPanelProps> = ({
                                     className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-2.5 text-sm"
                                   />
                                 </label>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </AccordionSection>
+
+                  {/* 5B. Escaleras paramétricas (sincronizadas en 2D y 3D) */}
+                  <AccordionSection
+                    title="Escaleras"
+                    count={(habitacion.escaleras ?? []).length}
+                    icon={<ArrowUpDown className="h-4 w-4" />}
+                    open={secciones.escaleras}
+                    onToggle={() => toggle('escaleras')}
+                    onAdd={addEscalera}
+                    addLabel="Añadir escalera"
+                  >
+                    {habitacion.elementosArquitectonicos.filter((e) => e.tipo === 'escalera')
+                      .length > 0 && (
+                      <div className="space-y-1.5 rounded-xl border border-amber-200 bg-amber-50/90 p-2.5 text-xs text-amber-900">
+                        <p className="font-semibold">
+                          Escaleras antiguas detectadas en «Elementos arquitectónicos»:
+                        </p>
+                        {habitacion.elementosArquitectonicos
+                          .filter((e) => e.tipo === 'escalera')
+                          .map((legacyEl) => (
+                            <div
+                              key={legacyEl.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/80 px-2.5 py-1.5"
+                            >
+                              <span className="font-medium text-slate-800">
+                                {legacyEl.nombre} ({legacyEl.anchoCm}×{legacyEl.fondoCm} cm)
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => migrarElementoEscalera(legacyEl)}
+                                className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-amber-700"
+                              >
+                                Convertir a escalera paramétrica
+                              </button>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+
+                    {(habitacion.escaleras ?? []).length === 0 ? (
+                      <p className="text-xs text-slate-500">
+                        Sin escaleras paramétricas en esta habitación. Pulsa «Añadir escalera» para
+                        configurar una escalera recta, en L o en U.
+                      </p>
+                    ) : (
+                      (habitacion.escaleras ?? []).map((esc, idx) => {
+                        const lista = habitacion.escaleras ?? [];
+                        const abierta = fichasAbiertas[esc.id] ?? false;
+                        const geomEsc = calcularGeometriaEscalera(esc, habitacion.alturaTechoCm);
+                        const desnivelAuto = habitacion.alturaTechoCm + GROSOR_FORJADO_ESCALERA_CM;
+                        const contrahuellaOptima =
+                          geomEsc.contrahuellaCm >= 15 && geomEsc.contrahuellaCm <= 20;
+                        const huellaOptima = geomEsc.huellaCm >= 24;
+                        const esSel =
+                          elementoSeleccionado?.habitacionId === habitacion.id &&
+                          elementoSeleccionado.tipo === 'escalera' &&
+                          elementoSeleccionado.id === esc.id;
+
+                        const updateEsc = (next: Partial<Escalera>) =>
+                          patchHab({
+                            escaleras: lista.map((item, i) =>
+                              i === idx ? { ...item, ...next } : item,
+                            ),
+                          });
+
+                        const removeEsc = () => {
+                          const restantes = lista.filter((_, i) => i !== idx);
+                          patchHab({ escaleras: restantes.length > 0 ? restantes : undefined });
+                          if (esSel) onSeleccionarElemento?.(null);
+                        };
+
+                        const rotar90 = () =>
+                          updateEsc({
+                            orientacionGrados: ((esc.orientacionGrados + 90) %
+                              360) as OrientacionEscaleraGrados,
+                          });
+
+                        return (
+                          <div
+                            key={esc.id}
+                            ref={(node) => {
+                              itemRefs.current[esc.id] = node;
+                            }}
+                            className={`space-y-2.5 rounded-xl border p-2.5 transition ${
+                              esSel
+                                ? 'border-sky-400 bg-sky-50/40 ring-1 ring-sky-200'
+                                : 'border-slate-200 bg-white'
+                            }`}
+                          >
+                            {/* Cabecera colapsable */}
+                            <div className="flex items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => toggleFicha(esc.id, 'escalera')}
+                                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                              >
+                                {abierta ? (
+                                  <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+                                ) : (
+                                  <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
+                                )}
+                                <div className="min-w-0">
+                                  <div className="truncate text-xs font-bold text-slate-800">
+                                    {esc.nombre}
+                                  </div>
+                                  <div className="truncate text-[11px] text-slate-500">
+                                    {ETIQUETAS_FORMA_ESCALERA[esc.forma]} ·{' '}
+                                    {ETIQUETAS_MODO_ESCALERA[esc.modoSentido]} · {esc.numPeldanos}{' '}
+                                    peldaños
+                                  </div>
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={removeEsc}
+                                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                                title="Eliminar escalera"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+
+                            {abierta && (
+                              <div className="space-y-3 border-t border-slate-100 pt-2.5">
+                                {/* Ajuste rápido al perímetro de la habitación */}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateEsc(ajustarEscaleraAHabitacion(esc, habitacion))
+                                  }
+                                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-3 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-sky-700 active:scale-[0.99]"
+                                >
+                                  <Maximize2 className="h-3.5 w-3.5" />
+                                  Ajustar a toda la habitación
+                                </button>
+
+                                {/* Nombre */}
+                                <label className="block">
+                                  <span className="mb-1 block text-[11px] font-semibold text-slate-600">
+                                    Nombre
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={esc.nombre}
+                                    onChange={(e) => updateEsc({ nombre: e.target.value })}
+                                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-sky-400 focus:bg-white"
+                                  />
+                                </label>
+
+                                {/* Forma */}
+                                <div>
+                                  <span className="mb-1 block text-[11px] font-semibold text-slate-600">
+                                    Forma
+                                  </span>
+                                  <div className="grid grid-cols-3 gap-1.5">
+                                    {(['recta', 'L', 'U'] as FormaEscalera[]).map((forma) => (
+                                      <button
+                                        key={forma}
+                                        type="button"
+                                        onClick={() => updateEsc({ forma })}
+                                        className={`rounded-lg border px-2 py-2 text-[11px] font-bold transition ${
+                                          esc.forma === forma
+                                            ? 'border-sky-500 bg-sky-600 text-white shadow-sm'
+                                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                                        }`}
+                                      >
+                                        {ETIQUETAS_FORMA_ESCALERA[forma]}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+
+                                {/* Modo de planta (Sube / Baja / Sube y baja) */}
+                                <div>
+                                  <span className="mb-1 block text-[11px] font-semibold text-slate-600">
+                                    Sentido en esta planta
+                                  </span>
+                                  <div className="grid grid-cols-3 gap-1.5">
+                                    {(
+                                      ['sube', 'baja', 'sube_y_baja'] as ModoSentidoEscalera[]
+                                    ).map((modo) => (
+                                      <button
+                                        key={modo}
+                                        type="button"
+                                        onClick={() => updateEsc({ modoSentido: modo })}
+                                        className={`rounded-lg border px-1.5 py-2 text-[11px] font-bold transition ${
+                                          esc.modoSentido === modo
+                                            ? modo === 'baja'
+                                              ? 'border-indigo-500 bg-indigo-600 text-white shadow-sm'
+                                              : 'border-slate-800 bg-slate-900 text-white shadow-sm'
+                                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                                        }`}
+                                      >
+                                        {ETIQUETAS_MODO_ESCALERA[modo]}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+
+                                {/* Botones de un toque */}
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={rotar90}
+                                    className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-2 text-[11px] font-bold text-slate-700 transition hover:bg-slate-50 active:scale-[0.99]"
+                                  >
+                                    <RotateCw className="h-3.5 w-3.5" />
+                                    Rotar 90°
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateEsc({ invertirSentido: !esc.invertirSentido })
+                                    }
+                                    className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[11px] font-bold transition active:scale-[0.99] ${
+                                      esc.invertirSentido
+                                        ? 'border-indigo-300 bg-indigo-50 text-indigo-800'
+                                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    <ArrowUpDown className="h-3.5 w-3.5" />
+                                    Invertir (Sub↔Baj)
+                                  </button>
+                                  {esc.forma !== 'recta' && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateEsc({
+                                          giro:
+                                            esc.giro === 'izquierda' ? 'derecha' : 'izquierda',
+                                        })
+                                      }
+                                      className="col-span-2 flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-2 text-[11px] font-bold text-slate-700 transition hover:bg-slate-50 active:scale-[0.99]"
+                                    >
+                                      <FlipHorizontal2 className="h-3.5 w-3.5" />
+                                      Cambiar giro:{' '}
+                                      {esc.giro === 'izquierda' ? 'Izquierda' : 'Derecha'}
+                                    </button>
+                                  )}
+                                </div>
+
+                                {/* Dirección cardinal directa */}
+                                <div>
+                                  <span className="mb-1 block text-[11px] font-semibold text-slate-600">
+                                    Dirección principal en el plano
+                                  </span>
+                                  <div className="grid grid-cols-4 gap-1">
+                                    {(
+                                      [
+                                        { g: 0, label: 'Arriba', Icon: ArrowUp },
+                                        { g: 90, label: 'Derecha', Icon: ArrowRight },
+                                        { g: 180, label: 'Abajo', Icon: ArrowDown },
+                                        { g: 270, label: 'Izquierda', Icon: ArrowLeft },
+                                      ] as Array<{
+                                        g: OrientacionEscaleraGrados;
+                                        label: string;
+                                        Icon: React.FC<{ className?: string }>;
+                                      }>
+                                    ).map(({ g, label, Icon }) => (
+                                      <button
+                                        key={g}
+                                        type="button"
+                                        onClick={() => updateEsc({ orientacionGrados: g })}
+                                        className={`flex flex-col items-center justify-center gap-0.5 rounded-lg border py-1.5 text-[10px] font-bold transition ${
+                                          esc.orientacionGrados === g
+                                            ? 'border-sky-500 bg-sky-600 text-white'
+                                            : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                                        }`}
+                                      >
+                                        <Icon className="h-3.5 w-3.5" />
+                                        {label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+
+                                {/* Dimensiones y posición (inputMode="decimal") */}
+                                <div className="grid grid-cols-2 gap-2">
+                                  <DecimalField
+                                    label="Posición X"
+                                    value={esc.xCm}
+                                    min={0}
+                                    onChange={(val) => updateEsc({ xCm: val })}
+                                  />
+                                  <DecimalField
+                                    label="Posición Y"
+                                    value={esc.yCm}
+                                    min={0}
+                                    onChange={(val) => updateEsc({ yCm: val })}
+                                  />
+                                  <DecimalField
+                                    label="Ancho total"
+                                    value={esc.anchoCm}
+                                    min={40}
+                                    onChange={(val) => updateEsc({ anchoCm: val })}
+                                  />
+                                  <DecimalField
+                                    label="Largo total"
+                                    value={esc.largoCm}
+                                    min={40}
+                                    onChange={(val) => updateEsc({ largoCm: val })}
+                                  />
+                                  <DecimalField
+                                    label="Ancho tramo"
+                                    value={esc.anchoTramoCm}
+                                    min={35}
+                                    onChange={(val) => updateEsc({ anchoTramoCm: val })}
+                                  />
+                                  <DecimalField
+                                    label="Nº peldaños"
+                                    value={esc.numPeldanos}
+                                    min={3}
+                                    max={40}
+                                    suffix="peld."
+                                    onChange={(val) =>
+                                      updateEsc({
+                                        numPeldanos: Math.max(3, Math.min(40, Math.round(val))),
+                                      })
+                                    }
+                                  />
+                                </div>
+
+                                {/* Altura desnivel opcional */}
+                                <div className="space-y-1">
+                                  <div className="flex items-end gap-2">
+                                    <div className="flex-1">
+                                      <DecimalField
+                                        label="Altura desnivel (opcional)"
+                                        value={esc.alturaDesnivelCm ?? desnivelAuto}
+                                        min={50}
+                                        max={600}
+                                        onChange={(val) => updateEsc({ alturaDesnivelCm: val })}
+                                      />
+                                    </div>
+                                    {esc.alturaDesnivelCm !== undefined && (
+                                      <button
+                                        type="button"
+                                        onClick={() => updateEsc({ alturaDesnivelCm: undefined })}
+                                        className="mb-0.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+                                      >
+                                        Auto
+                                      </button>
+                                    )}
+                                  </div>
+                                  <p className="text-[10px] text-slate-500">
+                                    {esc.alturaDesnivelCm === undefined
+                                      ? `Automático: techo (${habitacion.alturaTechoCm} cm) + ${GROSOR_FORJADO_ESCALERA_CM} cm forjado = ${desnivelAuto} cm.`
+                                      : `Valor manual (automático sería ${desnivelAuto} cm).`}
+                                  </p>
+                                </div>
+
+                                {/* Lectura ergonómica calculada en vivo */}
+                                <div
+                                  className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-[11px] ${
+                                    contrahuellaOptima && huellaOptima
+                                      ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                                      : 'border-amber-200 bg-amber-50/70 text-amber-900'
+                                  }`}
+                                >
+                                  <span>
+                                    Contrahuella:{' '}
+                                    <strong>{geomEsc.contrahuellaCm.toFixed(1)} cm</strong>
+                                  </span>
+                                  <span>
+                                    Huella: <strong>{geomEsc.huellaCm.toFixed(1)} cm</strong>
+                                  </span>
+                                  {(!contrahuellaOptima || !huellaOptima) && (
+                                    <span className="w-full text-[10px] opacity-85">
+                                      Referencia cómoda: contrahuella 15–20 cm · huella ≥ 24 cm.
+                                    </span>
+                                  )}
+                                </div>
+
+                                {/* Barandilla y colores */}
+                                <div>
+                                  <span className="mb-1 block text-[11px] font-semibold text-slate-600">
+                                    Barandilla
+                                  </span>
+                                  <div className="grid grid-cols-4 gap-1">
+                                    {(
+                                      [
+                                        'ninguna',
+                                        'izquierda',
+                                        'derecha',
+                                        'ambas',
+                                      ] as BarandillaEscalera[]
+                                    ).map((b) => (
+                                      <button
+                                        key={b}
+                                        type="button"
+                                        onClick={() => updateEsc({ barandilla: b })}
+                                        className={`rounded-lg border px-1 py-1.5 text-[10px] font-bold transition ${
+                                          esc.barandilla === b
+                                            ? 'border-slate-800 bg-slate-900 text-white'
+                                            : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                                        }`}
+                                      >
+                                        {ETIQUETAS_BARANDILLA_ESCALERA[b]}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-2 gap-2">
+                                  <label className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700">
+                                    <span>Peldaños</span>
+                                    <input
+                                      type="color"
+                                      value={esc.colorPeldanosHex || '#C8A98A'}
+                                      onChange={(e) =>
+                                        updateEsc({ colorPeldanosHex: e.target.value })
+                                      }
+                                      className="h-6 w-8 cursor-pointer rounded border-0 bg-transparent p-0"
+                                    />
+                                  </label>
+                                  <label className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700">
+                                    <span>Barandilla</span>
+                                    <input
+                                      type="color"
+                                      value={esc.colorBarandillaHex || '#334155'}
+                                      onChange={(e) =>
+                                        updateEsc({ colorBarandillaHex: e.target.value })
+                                      }
+                                      className="h-6 w-8 cursor-pointer rounded border-0 bg-transparent p-0"
+                                    />
+                                  </label>
+                                </div>
                               </div>
                             )}
                           </div>

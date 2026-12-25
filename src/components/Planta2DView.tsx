@@ -19,6 +19,7 @@ import {
   ETIQUETAS_CAMPO_MEDIDA,
   ElementoArquitectonico,
   ElementoSeleccionado,
+  Escalera,
   Habitacion,
   IdPared,
   LadoBisagra,
@@ -83,6 +84,10 @@ import {
   obtenerParedesCompartidasDePared,
   restarIntervalos,
 } from '../utils/paredesCompartidas';
+import {
+  calcularGeometriaEscalera,
+  calcularSnapEscalera2D,
+} from '../utils/escaleras';
 
 interface Planta2DViewProps {
   planta: Planta;
@@ -155,6 +160,7 @@ interface TooltipArrastre {
     | 'redimensionar_elem'
     | 'mover_habitacion'
     | 'mover_mueble'
+    | 'mover_escalera'
     | 'ajuste_visual';
   anchoCm?: number;
   altoOFondoCm?: number;
@@ -174,6 +180,14 @@ interface TooltipArrastre {
 interface DragMuebleState {
   habId: string;
   muebleId: string;
+  pointerId: number;
+  grabOffsetX: number;
+  grabOffsetY: number;
+}
+
+interface DragEscaleraState {
+  habId: string;
+  escaleraId: string;
   pointerId: number;
   grabOffsetX: number;
   grabOffsetY: number;
@@ -1530,6 +1544,339 @@ function renderMuebleVisual2D(
   );
 }
 
+function renderFlechaPuntaSvg(
+  pts: Array<{ x: number; y: number }>,
+  color: string,
+  size = 11,
+  key?: string,
+) {
+  if (pts.length < 2) return null;
+  const pEnd = pts[pts.length - 1];
+  let pPrev = pts[pts.length - 2];
+  for (let i = pts.length - 2; i >= 0; i--) {
+    if (Math.hypot(pEnd.x - pts[i].x, pEnd.y - pts[i].y) > 0.5) {
+      pPrev = pts[i];
+      break;
+    }
+  }
+  const dx = pEnd.x - pPrev.x;
+  const dy = pEnd.y - pPrev.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.1) return null;
+  const ux = dx / len;
+  const uy = dy / len;
+  const px = -uy;
+  const py = ux;
+  const bx = pEnd.x - ux * size;
+  const by = pEnd.y - uy * size;
+  const w = size * 0.55;
+  const d = `${pEnd.x},${pEnd.y} ${bx + px * w},${by + py * w} ${bx - px * w},${by - py * w}`;
+  return <polygon key={key} points={d} fill={color} pointerEvents="none" />;
+}
+
+function renderPillEtiquetaEscalera(
+  cx: number,
+  cy: number,
+  texto: string,
+  fill: string,
+  stroke: string,
+  key: string,
+) {
+  const fontSize = 9.5;
+  const padX = 5;
+  const width = Math.max(36, texto.length * 6.2 + padX * 2);
+  const height = 16;
+  return (
+    <g key={key} pointerEvents="none">
+      <rect
+        x={cx - width / 2}
+        y={cy - height / 2}
+        width={width}
+        height={height}
+        rx={4}
+        fill={fill}
+        fillOpacity={0.94}
+        stroke={stroke}
+        strokeWidth={1.1}
+      />
+      <text
+        x={cx}
+        y={cy + 0.5}
+        textAnchor="middle"
+        dominantBaseline="middle"
+        fontSize={fontSize}
+        fontWeight={800}
+        fill="#ffffff"
+        letterSpacing="0.03em"
+      >
+        {texto}
+      </text>
+    </g>
+  );
+}
+
+function renderEscaleraVisual2D(
+  hab: Habitacion,
+  esc: Escalera,
+  seleccionada: boolean,
+  bloquearDibujoPlano: boolean,
+) {
+  const geom = calcularGeometriaEscalera(esc, hab.alturaTechoCm);
+  const pt = (p: { x: number; y: number }) =>
+    puntoLocalRealAPlantaVisual(hab, p.x, p.y, bloquearDibujoPlano);
+  const toPointsStr = (arr: Array<{ x: number; y: number }>) =>
+    arr.map((q) => `${q.x},${q.y}`).join(' ');
+
+  const huellaVis = geom.poligonoHuellaCompleta.map(pt);
+  const colorPeldano = esc.colorPeldanosHex || '#C8A98A';
+  const colorBarandilla = esc.colorBarandillaHex || '#334155';
+  const esMixta = esc.modoSentido === 'sube_y_baja';
+  const esSoloBaja = esc.modoSentido === 'baja';
+
+  const barIzqVis = geom.barandillaIzq.map((p) => pt({ x: p.x, y: p.y }));
+  const barDerVis = geom.barandillaDer.map((p) => pt({ x: p.x, y: p.y }));
+  const mostrarBarIzq = esc.barandilla === 'izquierda' || esc.barandilla === 'ambas';
+  const mostrarBarDer = esc.barandilla === 'derecha' || esc.barandilla === 'ambas';
+
+  const lineaCompletaVis = geom.lineaMarchaCompleta.map(pt);
+  const pEtiquetaUnicaVis = pt(geom.puntoEtiquetaUnica);
+  const marchaSubeVis = geom.marchaSube.puntos.map(pt);
+  const marchaBajaVis = geom.marchaBaja.puntos.map(pt);
+  const pEtiSubeVis = pt(geom.marchaSube.etiquetaPos);
+  const pEtiBajaVis = pt(geom.marchaBaja.etiquetaPos);
+
+  return (
+    <g>
+      {/* Fondo del contorno exterior de la escalera */}
+      <polygon
+        points={toPointsStr(huellaVis)}
+        fill="#f8fafc"
+        fillOpacity={0.85}
+        stroke={seleccionada ? '#0284c7' : '#334155'}
+        strokeWidth={seleccionada ? 2.6 : 1.3}
+      />
+
+      {/* Peldaños y descansillos a escala */}
+      {geom.piezas.map((pz, idx) => {
+        const corners = [
+          pt({ x: pz.rectLocalHab.x0, y: pz.rectLocalHab.y0 }),
+          pt({ x: pz.rectLocalHab.x1, y: pz.rectLocalHab.y0 }),
+          pt({ x: pz.rectLocalHab.x1, y: pz.rectLocalHab.y1 }),
+          pt({ x: pz.rectLocalHab.x0, y: pz.rectLocalHab.y1 }),
+        ];
+        const esTramoBajada = esSoloBaja || (esMixta && !pz.esMitadSubida);
+        const f1 = pt(pz.bordeFrontal[0]);
+        const f2 = pt(pz.bordeFrontal[1]);
+        const fillOpacity = pz.esDescansillo
+          ? esTramoBajada
+            ? 0.42
+            : 0.72
+          : esTramoBajada
+            ? esMixta
+              ? 0.45
+              : 0.72
+            : 0.88;
+
+        return (
+          <g key={`esc-pz-${esc.id}-${idx}`}>
+            <polygon
+              points={toPointsStr(corners)}
+              fill={colorPeldano}
+              fillOpacity={fillOpacity}
+              stroke={esTramoBajada && esMixta ? '#6366f1' : '#475569'}
+              strokeWidth={pz.esDescansillo ? 1 : 0.7}
+              strokeDasharray={esTramoBajada && esMixta ? '4 3' : undefined}
+              pointerEvents="all"
+            />
+            {!pz.esDescansillo && (
+              <line
+                x1={f1.x}
+                y1={f1.y}
+                x2={f2.x}
+                y2={f2.y}
+                stroke={esTramoBajada ? '#4338ca' : '#1e293b'}
+                strokeWidth={esTramoBajada ? 1.1 : 1.3}
+                strokeOpacity={esTramoBajada && esMixta ? 0.65 : 0.9}
+                strokeDasharray={esTramoBajada ? '4 3' : undefined}
+                pointerEvents="none"
+              />
+            )}
+          </g>
+        );
+      })}
+
+      {/* Barandillas laterales */}
+      {mostrarBarIzq && barIzqVis.length >= 2 && (
+        <polyline
+          points={toPointsStr(barIzqVis)}
+          fill="none"
+          stroke={colorBarandilla}
+          strokeWidth={2.6}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          pointerEvents="none"
+        />
+      )}
+      {mostrarBarDer && barDerVis.length >= 2 && (
+        <polyline
+          points={toPointsStr(barDerVis)}
+          fill="none"
+          stroke={colorBarandilla}
+          strokeWidth={2.6}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          pointerEvents="none"
+        />
+      )}
+
+      {/* Borde exterior nítido y resaltado si está seleccionada */}
+      <polygon
+        points={toPointsStr(huellaVis)}
+        fill="none"
+        stroke={seleccionada ? '#0284c7' : '#334155'}
+        strokeWidth={seleccionada ? 3 : 1.4}
+        strokeDasharray={esSoloBaja ? '6 3' : undefined}
+        pointerEvents="none"
+      />
+
+      {/* Líneas de marcha, flechas, línea de corte y etiquetas siempre horizontales */}
+      {esMixta ? (
+        <g pointerEvents="none">
+          {/* Línea doble diagonal de corte arquitectónica */}
+          {geom.lineasCorteDiagonal.map((seg, i) => {
+            const c1 = pt(seg[0]);
+            const c2 = pt(seg[1]);
+            return (
+              <g key={`corte-${esc.id}-${i}`}>
+                <line
+                  x1={c1.x}
+                  y1={c1.y}
+                  x2={c2.x}
+                  y2={c2.y}
+                  stroke="#ffffff"
+                  strokeWidth={3.6}
+                  strokeLinecap="round"
+                />
+                <line
+                  x1={c1.x}
+                  y1={c1.y}
+                  x2={c2.x}
+                  y2={c2.y}
+                  stroke="#0f172a"
+                  strokeWidth={1.6}
+                  strokeLinecap="round"
+                />
+              </g>
+            );
+          })}
+
+          {/* Tramo que sube (trazo continuo) */}
+          {marchaSubeVis.length >= 2 && (
+            <>
+              <polyline
+                points={toPointsStr(marchaSubeVis)}
+                fill="none"
+                stroke="#0f172a"
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <circle
+                cx={marchaSubeVis[0].x}
+                cy={marchaSubeVis[0].y}
+                r={3.6}
+                fill="#0f172a"
+                stroke="#ffffff"
+                strokeWidth={1}
+              />
+              {renderFlechaPuntaSvg(marchaSubeVis, '#0f172a', 10, `arrow-up-${esc.id}`)}
+            </>
+          )}
+
+          {/* Tramo que baja (trazo discontinuo en índigo) */}
+          {marchaBajaVis.length >= 2 && (
+            <>
+              <polyline
+                points={toPointsStr(marchaBajaVis)}
+                fill="none"
+                stroke="#4338ca"
+                strokeWidth={1.9}
+                strokeDasharray="6 4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <circle
+                cx={marchaBajaVis[0].x}
+                cy={marchaBajaVis[0].y}
+                r={3.4}
+                fill="#4338ca"
+                stroke="#ffffff"
+                strokeWidth={1}
+              />
+              {renderFlechaPuntaSvg(marchaBajaVis, '#4338ca', 10, `arrow-dn-${esc.id}`)}
+            </>
+          )}
+
+          {renderPillEtiquetaEscalera(
+            pEtiSubeVis.x,
+            pEtiSubeVis.y,
+            geom.marchaSube.texto,
+            '#0f172a',
+            '#ffffff',
+            `pill-up-${esc.id}`,
+          )}
+          {renderPillEtiquetaEscalera(
+            pEtiBajaVis.x,
+            pEtiBajaVis.y,
+            geom.marchaBaja.texto,
+            '#4338ca',
+            '#e0e7ff',
+            `pill-dn-${esc.id}`,
+          )}
+        </g>
+      ) : (
+        <g pointerEvents="none">
+          {lineaCompletaVis.length >= 2 && (
+            <>
+              <polyline
+                points={toPointsStr(lineaCompletaVis)}
+                fill="none"
+                stroke={esSoloBaja ? '#4338ca' : '#0f172a'}
+                strokeWidth={2.2}
+                strokeDasharray={esSoloBaja ? '7 4' : undefined}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <circle
+                cx={lineaCompletaVis[0].x}
+                cy={lineaCompletaVis[0].y}
+                r={4}
+                fill={esSoloBaja ? '#4338ca' : '#0f172a'}
+                stroke="#ffffff"
+                strokeWidth={1.2}
+              />
+              {renderFlechaPuntaSvg(
+                lineaCompletaVis,
+                esSoloBaja ? '#4338ca' : '#0f172a',
+                11,
+                `arrow-${esc.id}`,
+              )}
+            </>
+          )}
+          {renderPillEtiquetaEscalera(
+            pEtiquetaUnicaVis.x,
+            pEtiquetaUnicaVis.y,
+            esSoloBaja ? 'BAJA' : 'SUBE',
+            esSoloBaja ? '#4338ca' : '#0f172a',
+            esSoloBaja ? '#e0e7ff' : '#ffffff',
+            `pill-${esc.id}`,
+          )}
+        </g>
+      )}
+    </g>
+  );
+}
+
 export const Planta2DView: React.FC<Planta2DViewProps> = ({
   planta,
   habitacionSeleccionadaId,
@@ -1568,9 +1915,11 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
   });
   const dragHabRef = useRef<DragHabitacionState | null>(null);
   const dragMuebleRef = useRef<DragMuebleState | null>(null);
+  const dragEscaleraRef = useRef<DragEscaleraState | null>(null);
   const dragAjusteVisualRef = useRef<DragAjusteVisualState | null>(null);
   const prevBloquearRef = useRef<boolean>(bloquearDibujoPlano);
   const [arrastrandoMuebleId, setArrastrandoMuebleId] = useState<string | null>(null);
+  const [arrastrandoEscaleraId, setArrastrandoEscaleraId] = useState<string | null>(null);
 
   useEffect(() => {
     setGradosInput(String(orientacionNorteGrados));
@@ -2300,6 +2649,124 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
     onFinInteraccion?.();
   };
 
+  // --- PRIORIDAD 1C: Arrastre táctil/ratón de escaleras paramétricas con snap 8 cm ---
+  const handleEscaleraPointerDown = (
+    e: React.PointerEvent<SVGGElement>,
+    hab: Habitacion,
+    esc: Escalera,
+  ) => {
+    if (bloquearInteraccionElementos || !svgRef.current) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
+    if (!pt) return;
+
+    if (hab.id !== habitacionSeleccionadaId) {
+      onSeleccionarHabitacion(hab.id);
+    }
+    onSeleccionarElemento({ habitacionId: hab.id, tipo: 'escalera', id: esc.id });
+    onInicioInteraccion?.();
+
+    const ptReal = puntoPlantaVisualALocalReal(hab, pt.x, pt.y, bloquearDibujoPlano);
+    dragEscaleraRef.current = {
+      habId: hab.id,
+      escaleraId: esc.id,
+      pointerId: e.pointerId,
+      grabOffsetX: ptReal.x - esc.xCm,
+      grabOffsetY: ptReal.y - esc.yCm,
+    };
+    setArrastrandoEscaleraId(esc.id);
+    setGuiasSnap({ x: null, y: null });
+
+    const tipVis = puntoLocalRealAPlantaVisual(
+      hab,
+      esc.xCm + esc.anchoCm / 2,
+      esc.yCm,
+      bloquearDibujoPlano,
+    );
+    actualizarTooltipDesdeSvg(tipVis.x, tipVis.y, {
+      modo: 'mover_escalera',
+      nombreHab: esc.nombre,
+      anchoCm: esc.anchoCm,
+      altoOFondoCm: esc.largoCm,
+      xCm: Math.round(esc.xCm),
+      yCm: Math.round(esc.yCm),
+      snapped: false,
+    });
+  };
+
+  const handleEscaleraPointerMove = (e: React.PointerEvent<SVGGElement>) => {
+    const drag = dragEscaleraRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || !svgRef.current) return;
+    e.stopPropagation();
+    const hab = planta.habitaciones.find((h) => h.id === drag.habId);
+    if (!hab) return;
+    const escaleras = hab.escaleras ?? [];
+    const esc = escaleras.find((item) => item.id === drag.escaleraId);
+    if (!esc) return;
+
+    const pt = pantallaASvgCm(svgRef.current, e.clientX, e.clientY);
+    if (!pt) return;
+
+    const ptReal = puntoPlantaVisualALocalReal(hab, pt.x, pt.y, bloquearDibujoPlano);
+    const rawXCm = ptReal.x - drag.grabOffsetX;
+    const rawYCm = ptReal.y - drag.grabOffsetY;
+    const snap = calcularSnapEscalera2D(hab, esc, rawXCm, rawYCm, 8);
+
+    const guiaXVis: GuiaSnap | null = snap.guiaX
+      ? {
+          coord: puntoLocalRealAPlantaVisual(hab, snap.guiaX.coord - hab.x, 0, bloquearDibujoPlano).x,
+          inicio: puntoLocalRealAPlantaVisual(hab, 0, snap.guiaX.inicio - hab.y, bloquearDibujoPlano).y,
+          fin: puntoLocalRealAPlantaVisual(hab, 0, snap.guiaX.fin - hab.y, bloquearDibujoPlano).y,
+        }
+      : null;
+    const guiaYVis: GuiaSnap | null = snap.guiaY
+      ? {
+          coord: puntoLocalRealAPlantaVisual(hab, 0, snap.guiaY.coord - hab.y, bloquearDibujoPlano).y,
+          inicio: puntoLocalRealAPlantaVisual(hab, snap.guiaY.inicio - hab.x, 0, bloquearDibujoPlano).x,
+          fin: puntoLocalRealAPlantaVisual(hab, snap.guiaY.fin - hab.x, 0, bloquearDibujoPlano).x,
+        }
+      : null;
+    setGuiasSnap({ x: guiaXVis, y: guiaYVis });
+
+    const actualizada: Escalera = { ...esc, xCm: snap.xCm, yCm: snap.yCm };
+    const habActualizada: Habitacion = {
+      ...hab,
+      escaleras: escaleras.map((item) => (item.id === drag.escaleraId ? actualizada : item)),
+    };
+    onActualizarHabitacion(habActualizada);
+
+    const tipVis = puntoLocalRealAPlantaVisual(
+      hab,
+      actualizada.xCm + actualizada.anchoCm / 2,
+      actualizada.yCm,
+      bloquearDibujoPlano,
+    );
+    actualizarTooltipDesdeSvg(tipVis.x, tipVis.y, {
+      modo: 'mover_escalera',
+      nombreHab: actualizada.nombre,
+      anchoCm: actualizada.anchoCm,
+      altoOFondoCm: actualizada.largoCm,
+      xCm: actualizada.xCm,
+      yCm: actualizada.yCm,
+      snapped: snap.snappedX || snap.snappedY,
+    });
+  };
+
+  const handleEscaleraPointerUp = (e: React.PointerEvent<SVGGElement>) => {
+    const drag = dragEscaleraRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragEscaleraRef.current = null;
+    setArrastrandoEscaleraId(null);
+    setGuiasSnap({ x: null, y: null });
+    setTooltipArrastre(null);
+    onFinInteraccion?.();
+  };
+
   // --- MODO «AJUSTAR DIBUJO (SOLO VISUAL)»: arrastre de bordes y esquinas sobre geometriaDibujo ---
   const handleAjusteVisualDown = (
     e: React.PointerEvent<SVGGElement>,
@@ -2488,6 +2955,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       resizeHuecoRef.current ||
       resizeElemRef.current ||
       dragMuebleRef.current ||
+      dragEscaleraRef.current ||
       dragAjusteVisualRef.current
     ) {
       return;
@@ -2553,6 +3021,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       resizeHuecoRef.current ||
       resizeElemRef.current ||
       dragMuebleRef.current ||
+      dragEscaleraRef.current ||
       dragAjusteVisualRef.current
     ) {
       return;
@@ -2661,6 +3130,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
       resizeHuecoRef.current ||
       resizeElemRef.current ||
       dragMuebleRef.current ||
+      dragEscaleraRef.current ||
       dragAjusteVisualRef.current
     ) {
       return;
@@ -2942,7 +3412,8 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
                     </span>
                   )}
                 </span>
-              ) : tooltipArrastre.modo === 'mover_mueble' ? (
+              ) : tooltipArrastre.modo === 'mover_mueble' ||
+                tooltipArrastre.modo === 'mover_escalera' ? (
                 <span className="inline-flex items-center gap-1.5">
                   <span className="text-slate-200">{tooltipArrastre.nombreHab}</span>
                   <span className="text-slate-500">·</span>
@@ -3152,6 +3623,7 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
             arrastrandoHuecoId ||
             arrastrandoHabId ||
             arrastrandoMuebleId ||
+            arrastrandoEscaleraId ||
             arrastrandoAjusteVisual
               ? 'cursor-grabbing'
               : paneando
@@ -3711,6 +4183,46 @@ export const Planta2DView: React.FC<Planta2DViewProps> = ({
               </g>
             );
           })()}
+
+          {/* 4A½. Escaleras paramétricas a escala (siempre visibles, independientes del toggle de muebles) */}
+          <g pointerEvents={bloquearInteraccionElementos ? 'none' : undefined}>
+            {planta.habitaciones.map((hab) =>
+              (hab.escaleras ?? []).map((esc) => {
+                const sel =
+                  elementoSeleccionado?.habitacionId === hab.id &&
+                  elementoSeleccionado.tipo === 'escalera' &&
+                  elementoSeleccionado.id === esc.id;
+                const dragging = arrastrandoEscaleraId === esc.id;
+                const modoTxt =
+                  esc.modoSentido === 'sube'
+                    ? 'Solo sube'
+                    : esc.modoSentido === 'baja'
+                      ? 'Solo baja'
+                      : 'Sube y baja';
+                return (
+                  <g
+                    key={`escalera-2d-${esc.id}`}
+                    style={{
+                      cursor: modoMoverHabitaciones
+                        ? 'move'
+                        : dragging
+                          ? 'grabbing'
+                          : 'grab',
+                    }}
+                    onPointerDown={(e) => handleEscaleraPointerDown(e, hab, esc)}
+                    onPointerMove={handleEscaleraPointerMove}
+                    onPointerUp={handleEscaleraPointerUp}
+                    onPointerCancel={handleEscaleraPointerUp}
+                  >
+                    <title>
+                      {`${esc.nombre} · ${esc.forma.toUpperCase()} · ${modoTxt} (${esc.anchoCm}×${esc.largoCm} cm, ${esc.numPeldanos} peldaños)`}
+                    </title>
+                    {renderEscaleraVisual2D(hab, esc, sel, bloquearDibujoPlano)}
+                  </g>
+                );
+              }),
+            )}
+          </g>
 
           {/* 4B. Muebles a escala (debajo de puertas/ventanas/tiradores para no bloquear nunca huecos) */}
           {mostrarMuebles && (

@@ -301,3 +301,38 @@ La aplicación incorpora un módulo de cálculo automático de superficies en ti
   - **Superficies y Calculadora de pintura:** descuenta automáticamente la superficie de las puertas y ventanas compartidas en las paredes netas y en los `m²`/litros de pintura de **ambas** habitaciones (sin doble descuento ante duplicados heredados).
   - **Conflictos de muebles:** `detectarConflictosMueble` considera también el barrido de puertas y ventanas compartidas que abren hacia el interior de la habitación vecina.
 
+---
+
+## 18. Escaleras paramétricas (Planta 2D y Vista 3D)
+
+- **Modelo de datos retrocompatible (`escaleras?: Escalera[]` en `Habitacion`):**
+  - Campo estrictamente opcional en `casa.json` (sin romper proyectos existentes). Normalizado en `normalizarProyectoCasa` mediante `normalizarEscalera`.
+  - Propiedades de cada `Escalera`: `id`, `nombre`, `forma` (`"recta" | "L" | "U"`), `giro` (`"izquierda" | "derecha"`), `modoSentido` (`"sube" | "baja" | "sube_y_baja"`), `orientacionGrados` (`0 | 90 | 180 | 270`), `invertirSentido` (`boolean`), `xCm`, `yCm`, `anchoCm`, `largoCm`, `anchoTramoCm` (por defecto `90 cm`), `numPeldanos` (por defecto `16`), `alturaDesnivelCm` (opcional; por defecto `alturaTechoCm + 25 cm` de forjado), `barandilla` (`"ninguna" | "izquierda" | "derecha" | "ambas"`), `colorPeldanosHex` y `colorBarandillaHex`.
+  - **Migración no destructiva:** los elementos heredados de `elementosArquitectonicos` con `tipo: "escalera"` siguen renderizándose por retrocompatibilidad y muestran en el Panel Editor el botón **«Convertir a escalera paramétrica»** (reversible con Deshacer).
+  - **División de habitaciones:** `dividirHabitacion` reasigna cada escalera según su centro a la estancia resultante trasladando `(xCm, yCm)` al nuevo origen.
+
+- **Motor geométrico puro (`src/utils/escaleras.ts`):**
+  - Transforma coordenadas canónicas `(u, v)` preservando quiralidad en `0° / 90° / 180° / 270°`.
+  - Resuelve descansillos intermedios para formas en L y en U, inversión de sentido (`invertirSentido`, intercambiando también barandilla izquierda/derecha), contrahuella y huella estimadas, polilíneas de barandilla, líneas de marcha, doble línea diagonal de corte arquitectónica y polígonos de hueco recortados al interior seguro de la habitación (`obtenerPoligonoHuecoEscaleraRecortado`).
+  - Incluye `crearEscaleraNueva` (sentido automático según orden de planta: baja `sube`, intermedia `sube_y_baja`, alta `baja`), `ajustarEscaleraAHabitacion`, `escalerasSeSolapanEnPlanta` y `calcularSnapEscalera2D` (imán magnético a muros a `8 cm`).
+
+- **Controles cómodos en el Panel Editor (pensados para iPad):**
+  - Sección **«Escaleras»** con botón `+ Añadir escalera`, **«Ajustar a toda la habitación»**, selector de **forma** (*Recta / En L (90°) / En U (180°)*), selector de **sentido en planta** (*Solo sube / Solo baja / Sube y baja*), botones de un toque **Rotar 90°**, **Cambiar giro (Izq/Der)** e **Invertir (Sub↔Baj)**, selector cardinal directo (**Arriba / Derecha / Abajo / Izquierda**), campos numéricos con `inputMode="decimal"`, botón **Auto** para restaurar `alturaDesnivelCm`, lectura ergonómica en vivo de **Contrahuella y Huella**, selector de **Barandilla** y selectores de color.
+
+- **Representación arquitectónica en Planta 2D (SVG):**
+  - Capa independiente de `mostrarMuebles` (siempre visible), adaptada al modo `bloquearDibujoPlano` mediante `puntoLocalRealAPlantaVisual`.
+  - Peldaños y descansillos a escala real, líneas de barandilla, punto en el inicio y flecha en el sentido de marcha con etiquetas **siempre horizontales y legibles**:
+    - **`sube`**: trazo continuo oscuro y etiqueta `SUBE`.
+    - **`baja`**: trazo discontinuo índigo y etiqueta `BAJA`.
+    - **`sube_y_baja`**: doble línea diagonal de corte arquitectónica dividiendo el tramo continuo (`SUBE ↑`) y el tramo discontinuo/suave (`BAJA ↓`).
+  - Arrastre directo en Planta 2D con imán suave de `8 cm` a los muros, tooltip de coordenadas y soporte completo de **Deshacer (`Ctrl+Z`)**.
+
+- **Representación real en Vista 3D (Three.js):**
+  - Construida a escala real (`cm / 100`, alturas 1:1 y planta mapeada con `realAVisualEnHabitacion`) con descansillos, postes y pasamanos de barandilla y selección por raycasting sincronizada con el Editor.
+  - Comportamiento según `modoSentido`:
+    - **`sube`**: peldaños de `y = 0` hasta `alturaDesnivelCm` y hueco perforado en el techo.
+    - **`baja`**: hueco perforado en suelo/forjado y peldaños descendiendo hacia `-alturaDesnivelCm`.
+    - **`sube_y_baja`**: tramo superior subiendo desde `y = 0` y tramo inferior bajando por debajo del suelo sin solaparse (separación vertical completa de un piso en todo punto), con hueco en techo y hueco de suelo únicamente en la zona de bajada.
+  - En vista de casa completa con `separacionPlantasM <= 0.01`, evita duplicar el tramo descendente si la planta inferior ya tiene una escalera solapada en planta (`escalerasSeSolapanEnPlanta`).
+  - Todas las geometrías y materiales se liberan automáticamente mediante `disposeObject3D`.
+

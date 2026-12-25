@@ -326,6 +326,7 @@ export const Vista3DView: React.FC<Vista3DViewProps> = ({
       const habId = primero.object.userData.habitacionId as string;
       const plantaId = primero.object.userData.plantaId as string;
       const muebleId = primero.object.userData.muebleId as string | undefined;
+      const escaleraId = primero.object.userData.escaleraId as string | undefined;
 
       if (plantaId && plantaId !== callbacksRef.current.plantaActivaId) {
         callbacksRef.current.onSeleccionarPlantaYHabitacion(plantaId, habId);
@@ -333,7 +334,13 @@ export const Vista3DView: React.FC<Vista3DViewProps> = ({
         callbacksRef.current.onSeleccionarHabitacion(habId);
       }
 
-      if (muebleId) {
+      if (escaleraId) {
+        callbacksRef.current.onSeleccionarElemento({
+          habitacionId: habId,
+          tipo: 'escalera',
+          id: escaleraId,
+        });
+      } else if (muebleId) {
         callbacksRef.current.onSeleccionarElemento({
           habitacionId: habId,
           tipo: 'mueble',
@@ -404,6 +411,8 @@ export const Vista3DView: React.FC<Vista3DViewProps> = ({
       habitacionSeleccionadaId: habitacionSeleccionada?.id ?? null,
       muebleSeleccionadoId:
         elementoSeleccionado?.tipo === 'mueble' ? elementoSeleccionado.id : null,
+      escaleraSeleccionadaId:
+        elementoSeleccionado?.tipo === 'escalera' ? elementoSeleccionado.id : null,
       modoTechos,
       puertasAbiertas,
       mostrarInstalaciones,

@@ -711,5 +711,24 @@ export function dividirHabitacion(
     }
   }
 
+  // 8. Escaleras paramétricas (reasignadas por centro trasladando su origen)
+  if (hab.escaleras && hab.escaleras.length > 0) {
+    hab1.escaleras = [];
+    hab2.escaleras = [];
+    for (const esc of hab.escaleras) {
+      const cx = hab.x + esc.xCm + esc.anchoCm / 2;
+      const cy = hab.y + esc.yCm + esc.largoCm / 2;
+      const habIdx = elegirCajaPorCentro(cx, cy, caja1, caja2);
+      const habDest = destinos[habIdx];
+      habDest.escaleras!.push({
+        ...esc,
+        xCm: redondearCm(hab.x + esc.xCm - habDest.x),
+        yCm: redondearCm(hab.y + esc.yCm - habDest.y),
+      });
+    }
+    if (hab1.escaleras.length === 0) delete hab1.escaleras;
+    if (hab2.escaleras.length === 0) delete hab2.escaleras;
+  }
+
   return [hab1, hab2];
 }

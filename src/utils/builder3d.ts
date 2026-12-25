@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   ElementoArquitectonico,
+  Escalera,
   Habitacion,
   InstalacionElectrica,
   Mueble,
@@ -20,6 +21,7 @@ import {
 } from '../types/casa';
 import { getPoligonoMuebleLocal } from './muebles';
 import {
+  Punto2D,
   SegmentoPared,
   elementoEsVerticalEnPlanta,
   getGeometriaVisualHabitacion,
@@ -36,6 +38,13 @@ import {
   obtenerParedesCompartidasDePared,
   restarIntervalos,
 } from './paredesCompartidas';
+import {
+  PiezaEscalera,
+  PuntoBarandilla3D,
+  calcularGeometriaEscalera,
+  escalerasSeSolapanEnPlanta,
+  obtenerPoligonoHuecoEscaleraRecortado,
+} from './escaleras';
 
 export type Alcance3D = 'planta' | 'casa';
 export type ModoTechos3D = 'ocultos' | 'semitransparentes' | 'visibles';
@@ -45,6 +54,7 @@ export interface OpcionesEscena3D {
   plantaActivaId: string;
   habitacionSeleccionadaId: string | null;
   muebleSeleccionadoId?: string | null;
+  escaleraSeleccionadaId?: string | null;
   modoTechos: ModoTechos3D;
   puertasAbiertas: boolean;
   mostrarInstalaciones: boolean;
@@ -1099,6 +1109,262 @@ function construirMueble3D(
   return outerGrp;
 }
 
+function agregarHuecoEscaleraAShape(
+  shape: THREE.Shape,
+  hab: Habitacion,
+  poligonoLocalReal: Punto2D[],
+  bloquearDibujoPlano: boolean,
+  insetCm = 6,
+): void {
+  const rec = obtenerPoligonoHuecoEscaleraRecortado(hab, poligonoLocalReal, insetCm);
+  if (!rec || rec.length < 3) return;
+
+  const ptsVis = rec.map((p) => {
+    const pv = puntoLocalRealAPlantaVisual(hab, p.x, p.y, bloquearDibujoPlano);
+    return new THREE.Vector2(pv.x * CM_TO_M, -pv.y * CM_TO_M);
+  });
+
+  // Garantizar winding opuesto al contorno exterior para Earcut
+  const outerPts = shape.getPoints();
+  const outerCW = THREE.ShapeUtils.isClockWise(outerPts);
+  const holeCW = THREE.ShapeUtils.isClockWise(ptsVis);
+  const ordered = outerCW === holeCW ? [...ptsVis].reverse() : ptsVis;
+
+  const hole = new THREE.Path();
+  ordered.forEach((pt, idx) => {
+    if (idx === 0) hole.moveTo(pt.x, pt.y);
+    else hole.lineTo(pt.x, pt.y);
+  });
+  hole.closePath();
+  shape.holes.push(hole);
+}
+
+function construirBarandillas3D(
+  hab: Habitacion,
+  puntos: PuntoBarandilla3D[],
+  alturaDesnivelM: number,
+  yBaseM: number,
+  modoAltura: 'sube' | 'baja_directa' | 'baja_mixta',
+  matBarandilla: THREE.Material,
+  bloquearDibujoPlano: boolean,
+  userData: Record<string, string>,
+): THREE.Group {
+  const grp = new THREE.Group();
+  if (puntos.length < 2) return grp;
+
+  const alturaPasamanos = 0.9;
+  const puntos3D: THREE.Vector3[] = puntos.map((p) => {
+    const pv = puntoLocalRealAPlantaVisual(hab, p.x, p.y, bloquearDibujoPlano);
+    const yRel =
+      modoAltura === 'sube'
+        ? p.fraccionElevacion * alturaDesnivelM
+        : modoAltura === 'baja_directa'
+          ? -p.fraccionElevacion * alturaDesnivelM
+          : -(1 - p.fraccionElevacion) * alturaDesnivelM;
+    return new THREE.Vector3(pv.x * CM_TO_M, yBaseM + yRel, pv.y * CM_TO_M);
+  });
+
+  const upVec = new THREE.Vector3(0, 1, 0);
+
+  for (let i = 0; i < puntos3D.length - 1; i++) {
+    const a = puntos3D[i];
+    const b = puntos3D[i + 1];
+    const dist = a.distanceTo(b);
+    if (dist < 0.05) continue;
+
+    // Balaustres intermedios cada ~0.55 m
+    const numPostes = Math.max(1, Math.round(dist / 0.55));
+    for (let k = 0; k <= numPostes; k++) {
+      if (i > 0 && k === 0) continue;
+      const t = k / numPostes;
+      const px = a.x + (b.x - a.x) * t;
+      const py = a.y + (b.y - a.y) * t;
+      const pz = a.z + (b.z - a.z) * t;
+      const post = new THREE.Mesh(
+        new THREE.BoxGeometry(0.032, alturaPasamanos, 0.032),
+        matBarandilla,
+      );
+      post.position.set(px, py + alturaPasamanos / 2, pz);
+      post.castShadow = true;
+      post.receiveShadow = true;
+      post.userData = userData;
+      grp.add(post);
+    }
+
+    // Pasamanos continuo inclinado orientado entre extremos
+    const topA = new THREE.Vector3(a.x, a.y + alturaPasamanos, a.z);
+    const topB = new THREE.Vector3(b.x, b.y + alturaPasamanos, b.z);
+    const dir = new THREE.Vector3().subVectors(topB, topA);
+    const railLen = dir.length();
+    if (railLen > 0.04) {
+      const rail = new THREE.Mesh(
+        new THREE.BoxGeometry(0.046, railLen + 0.02, 0.046),
+        matBarandilla,
+      );
+      rail.position.addVectors(topA, topB).multiplyScalar(0.5);
+      rail.quaternion.setFromUnitVectors(upVec, dir.clone().normalize());
+      rail.castShadow = true;
+      rail.receiveShadow = true;
+      rail.userData = userData;
+      grp.add(rail);
+    }
+  }
+
+  return grp;
+}
+
+function construirTramoEscalera3D(
+  hab: Habitacion,
+  piezas: PiezaEscalera[],
+  alturaDesnivelM: number,
+  yBaseM: number,
+  modoAltura: 'sube' | 'baja_directa' | 'baja_mixta',
+  matPeldano: THREE.Material,
+  bloquearDibujoPlano: boolean,
+  userData: Record<string, string>,
+): THREE.Group {
+  const grp = new THREE.Group();
+  const n = Math.max(1, piezas.length);
+  const chM = alturaDesnivelM / n;
+
+  for (let i = 0; i < piezas.length; i++) {
+    const pz = piezas[i];
+    const p0 = puntoLocalRealAPlantaVisual(
+      hab,
+      pz.rectLocalHab.x0,
+      pz.rectLocalHab.y0,
+      bloquearDibujoPlano,
+    );
+    const p1 = puntoLocalRealAPlantaVisual(
+      hab,
+      pz.rectLocalHab.x1,
+      pz.rectLocalHab.y1,
+      bloquearDibujoPlano,
+    );
+    const dimX = Math.max(0.04, Math.abs(p1.x - p0.x) * CM_TO_M);
+    const dimZ = Math.max(0.04, Math.abs(p1.y - p0.y) * CM_TO_M);
+    const cx = ((p0.x + p1.x) / 2) * CM_TO_M;
+    const cz = ((p0.y + p1.y) / 2) * CM_TO_M;
+
+    const yTopM =
+      modoAltura === 'sube'
+        ? yBaseM + ((i + 1) / n) * alturaDesnivelM
+        : modoAltura === 'baja_directa'
+          ? yBaseM - ((i + 1) / n) * alturaDesnivelM
+          : yBaseM - ((n - i) / n) * alturaDesnivelM;
+
+    const espesorM = pz.esDescansillo
+      ? Math.max(0.12, Math.min(0.2, chM + 0.08))
+      : Math.max(0.07, Math.min(alturaDesnivelM, chM + 0.09));
+
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(dimX, espesorM, dimZ),
+      matPeldano,
+    );
+    mesh.position.set(cx, yTopM - espesorM / 2, cz);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.userData = userData;
+    grp.add(mesh);
+  }
+
+  return grp;
+}
+
+function construirEscalera3D(
+  hab: Habitacion,
+  esc: Escalera,
+  yBaseM: number,
+  plantaId: string,
+  seleccionada: boolean,
+  bloquearDibujoPlano: boolean,
+  omitirBajadaPorPlantaInferior: boolean,
+): THREE.Group {
+  const grp = new THREE.Group();
+  grp.name = `escalera-${esc.id}`;
+  const geom = calcularGeometriaEscalera(esc, hab.alturaTechoCm);
+  const alturaDesnivelM = Math.max(0.6, geom.alturaDesnivelCm * CM_TO_M);
+  const userData = { habitacionId: hab.id, plantaId, escaleraId: esc.id };
+
+  const matPeldano = new THREE.MeshStandardMaterial({
+    color: colorSeguro(esc.colorPeldanosHex, '#C8A98A'),
+    roughness: 0.72,
+    metalness: 0.04,
+    emissive: seleccionada ? new THREE.Color('#0284c7') : new THREE.Color('#000000'),
+    emissiveIntensity: seleccionada ? 0.16 : 0,
+  });
+
+  const matBarandilla = new THREE.MeshStandardMaterial({
+    color: colorSeguro(esc.colorBarandillaHex, '#334155'),
+    roughness: 0.42,
+    metalness: 0.35,
+    emissive: seleccionada ? new THREE.Color('#0284c7') : new THREE.Color('#000000'),
+    emissiveIntensity: seleccionada ? 0.12 : 0,
+  });
+
+  const incluirBarIzq = esc.barandilla === 'izquierda' || esc.barandilla === 'ambas';
+  const incluirBarDer = esc.barandilla === 'derecha' || esc.barandilla === 'ambas';
+
+  const agregarVuelo = (modoAltura: 'sube' | 'baja_directa' | 'baja_mixta') => {
+    grp.add(
+      construirTramoEscalera3D(
+        hab,
+        geom.piezas,
+        alturaDesnivelM,
+        yBaseM,
+        modoAltura,
+        matPeldano,
+        bloquearDibujoPlano,
+        userData,
+      ),
+    );
+    if (incluirBarIzq) {
+      grp.add(
+        construirBarandillas3D(
+          hab,
+          geom.barandillaIzq,
+          alturaDesnivelM,
+          yBaseM,
+          modoAltura,
+          matBarandilla,
+          bloquearDibujoPlano,
+          userData,
+        ),
+      );
+    }
+    if (incluirBarDer) {
+      grp.add(
+        construirBarandillas3D(
+          hab,
+          geom.barandillaDer,
+          alturaDesnivelM,
+          yBaseM,
+          modoAltura,
+          matBarandilla,
+          bloquearDibujoPlano,
+          userData,
+        ),
+      );
+    }
+  };
+
+  if (esc.modoSentido === 'sube') {
+    agregarVuelo('sube');
+  } else if (esc.modoSentido === 'baja') {
+    if (!omitirBajadaPorPlantaInferior) {
+      agregarVuelo('baja_directa');
+    }
+  } else {
+    // sube_y_baja: vuelo superior subiendo (0 -> +H) + vuelo inferior bajando (0 -> -H) sin solapamiento
+    agregarVuelo('sube');
+    if (!omitirBajadaPorPlantaInferior) {
+      agregarVuelo('baja_mixta');
+    }
+  }
+
+  return grp;
+}
+
 function construirTechoYZonas3D(
   hab: Habitacion,
   yBaseM: number,
@@ -1121,6 +1387,19 @@ function construirTechoYZonas3D(
   });
 
   const shape = crearShapeDesdePoligono2D(hab, bloquearDibujoPlano);
+  // Perforar hueco de escalera en el techo para tramos que suben
+  for (const esc of hab.escaleras ?? []) {
+    if (esc.modoSentido === 'sube' || esc.modoSentido === 'sube_y_baja') {
+      const geomEsc = calcularGeometriaEscalera(esc, hab.alturaTechoCm);
+      agregarHuecoEscaleraAShape(
+        shape,
+        hab,
+        geomEsc.poligonoHuellaCompleta,
+        bloquearDibujoPlano,
+        6,
+      );
+    }
+  }
   const geoTecho = new THREE.ExtrudeGeometry(shape, {
     depth: GROSOR_TECHO_M,
     bevelEnabled: false,
@@ -1198,6 +1477,7 @@ function construirHabitacion3D(
   interactables: THREE.Object3D[],
   bloquearDibujoPlano = false,
   paredesCompartidas: ParedCompartida[] = [],
+  plantaInferior: Planta | null = null,
 ): THREE.Group {
   const habGroup = new THREE.Group();
   habGroup.name = `hab-${hab.id}`;
@@ -1212,6 +1492,17 @@ function construirHabitacion3D(
 
   // 1. Suelo (THREE.Shape desde vértices visuales — 4 en rectangular, 6 en L sin líneas internas)
   const floorShape = crearShapeDesdePoligono2D(hab, bloquearDibujoPlano);
+  // Perforar hueco de escalera en suelo y forjado para tramos que bajan
+  for (const esc of hab.escaleras ?? []) {
+    if (esc.modoSentido === 'baja' || esc.modoSentido === 'sube_y_baja') {
+      const geomEsc = calcularGeometriaEscalera(esc, hab.alturaTechoCm);
+      const poly =
+        esc.modoSentido === 'baja'
+          ? geomEsc.poligonoHuellaCompleta
+          : geomEsc.poligonoHuellaBajadaMixta;
+      agregarHuecoEscaleraAShape(floorShape, hab, poly, bloquearDibujoPlano, 6);
+    }
+  }
   const floorGeo = new THREE.ExtrudeGeometry(floorShape, {
     depth: GROSOR_SUELO_M,
     bevelEnabled: false,
@@ -1570,6 +1861,41 @@ function construirHabitacion3D(
     }
   }
 
+  // 4C. Escaleras paramétricas 3D (planta visual proporcional, altura Y real 1:1)
+  for (const esc of hab.escaleras ?? []) {
+    const selE = opciones.escaleraSeleccionadaId === esc.id;
+    let omitirBajadaPorPlantaInferior = false;
+    if (
+      plantaInferior &&
+      opciones.alcance === 'casa' &&
+      opciones.separacionPlantasM <= 0.01 &&
+      (esc.modoSentido === 'baja' || esc.modoSentido === 'sube_y_baja')
+    ) {
+      omitirBajadaPorPlantaInferior = plantaInferior.habitaciones.some((habInf) =>
+        (habInf.escaleras ?? []).some(
+          (escInf) =>
+            (escInf.modoSentido === 'sube' || escInf.modoSentido === 'sube_y_baja') &&
+            escalerasSeSolapanEnPlanta(hab, esc, habInf, escInf),
+        ),
+      );
+    }
+    const eGrp = construirEscalera3D(
+      hab,
+      esc,
+      yBaseM,
+      planta.id,
+      selE,
+      bloquearDibujoPlano,
+      omitirBajadaPorPlantaInferior,
+    );
+    habGroup.add(eGrp);
+    eGrp.traverse((child) => {
+      if (child instanceof THREE.Mesh && child.userData.escaleraId) {
+        interactables.push(child);
+      }
+    });
+  }
+
   // 5. Techos y dobles alturas (zonasTecho)
   const techoGrp = construirTechoYZonas3D(hab, yBaseM, opciones.modoTechos, bloquearDibujoPlano);
   if (techoGrp) {
@@ -1604,12 +1930,16 @@ export function construirEscenaCasa3D(
     opciones.alcance === 'casa' ? opciones.separacionPlantasM : 0,
   );
 
+  const plantasOrdenadas = [...proyecto.plantas].sort((a, b) => a.orden - b.orden);
   const plantasVisibles =
     opciones.alcance === 'casa'
-      ? [...proyecto.plantas].sort((a, b) => a.orden - b.orden)
+      ? plantasOrdenadas
       : proyecto.plantas.filter((p) => p.id === opciones.plantaActivaId);
 
-  for (const planta of plantasVisibles) {
+  for (let idxPlanta = 0; idxPlanta < plantasVisibles.length; idxPlanta++) {
+    const planta = plantasVisibles[idxPlanta];
+    const plantaInferior =
+      opciones.alcance === 'casa' && idxPlanta > 0 ? plantasVisibles[idxPlanta - 1] : null;
     const elev = elevacionesPorPlanta.get(planta.id);
     const yBaseM = opciones.alcance === 'casa' ? (elev?.yBaseM ?? 0) : 0;
     const plantaGroup = new THREE.Group();
@@ -1625,6 +1955,7 @@ export function construirEscenaCasa3D(
         interactables,
         bloquearDibujoPlano,
         paredesCompartidas,
+        plantaInferior,
       );
       plantaGroup.add(habGrp);
     }

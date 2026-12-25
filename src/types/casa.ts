@@ -306,7 +306,8 @@ export type TipoElementoSeleccionado =
   | 'ventana'
   | 'instalacion'
   | 'elemento'
-  | 'mueble';
+  | 'mueble'
+  | 'escalera';
 
 export interface ElementoSeleccionado {
   habitacionId: string;
@@ -473,6 +474,51 @@ export interface GeometriaDibujoHabitacion {
   recorte?: RecorteHabitacionL;
 }
 
+export type FormaEscalera = 'recta' | 'L' | 'U';
+export type GiroEscalera = 'izquierda' | 'derecha';
+export type ModoSentidoEscalera = 'sube' | 'baja' | 'sube_y_baja';
+export type OrientacionEscaleraGrados = 0 | 90 | 180 | 270;
+export type BarandillaEscalera = 'ninguna' | 'izquierda' | 'derecha' | 'ambas';
+
+export interface Escalera {
+  id: string;
+  nombre: string;
+  forma: FormaEscalera;
+  giro: GiroEscalera;
+  modoSentido: ModoSentidoEscalera;
+  orientacionGrados: OrientacionEscaleraGrados;
+  invertirSentido: boolean;
+  xCm: number;
+  yCm: number;
+  anchoCm: number;
+  largoCm: number;
+  anchoTramoCm: number;
+  numPeldanos: number;
+  alturaDesnivelCm?: number;
+  barandilla: BarandillaEscalera;
+  colorPeldanosHex: string;
+  colorBarandillaHex: string;
+}
+
+export const ETIQUETAS_FORMA_ESCALERA: Record<FormaEscalera, string> = {
+  recta: 'Recta',
+  L: 'En L (90°)',
+  U: 'En U (180°)',
+};
+
+export const ETIQUETAS_MODO_ESCALERA: Record<ModoSentidoEscalera, string> = {
+  sube: 'Solo sube',
+  baja: 'Solo baja',
+  sube_y_baja: 'Sube y baja',
+};
+
+export const ETIQUETAS_BARANDILLA_ESCALERA: Record<BarandillaEscalera, string> = {
+  ninguna: 'Ninguna',
+  izquierda: 'Izquierda',
+  derecha: 'Derecha',
+  ambas: 'Ambas',
+};
+
 export interface Habitacion {
   id: string;
   nombre: string;
@@ -500,6 +546,7 @@ export interface Habitacion {
   instalaciones: InstalacionElectrica[];
   elementosArquitectonicos: ElementoArquitectonico[];
   muebles: Mueble[];
+  escaleras?: Escalera[];
 }
 
 export function crearInstantaneaGeometriaDibujo(hab: Habitacion): GeometriaDibujoHabitacion {
@@ -647,6 +694,61 @@ function normalizarMueble(raw: unknown, idx: number): Mueble {
   return mueble;
 }
 
+function normalizarEscalera(raw: unknown, idx: number): Escalera {
+  const e = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const formaRaw = e.forma;
+  const forma: FormaEscalera =
+    formaRaw === 'recta' || formaRaw === 'L' || formaRaw === 'U' ? formaRaw : 'recta';
+  const giro: GiroEscalera = e.giro === 'izquierda' ? 'izquierda' : 'derecha';
+  const modoRaw = e.modoSentido;
+  const modoSentido: ModoSentidoEscalera =
+    modoRaw === 'sube' || modoRaw === 'baja' || modoRaw === 'sube_y_baja' ? modoRaw : 'sube';
+  const oriRaw = Math.round(asNum(e.orientacionGrados, 0));
+  const oriNorm = ((oriRaw % 360) + 360) % 360;
+  const orientacionGrados: OrientacionEscaleraGrados =
+    oriNorm === 90 ? 90 : oriNorm === 180 ? 180 : oriNorm === 270 ? 270 : 0;
+  const barRaw = e.barandilla;
+  const barandilla: BarandillaEscalera =
+    barRaw === 'ninguna' || barRaw === 'izquierda' || barRaw === 'derecha' || barRaw === 'ambas'
+      ? barRaw
+      : 'ambas';
+
+  const esc: Escalera = {
+    id: typeof e.id === 'string' && e.id ? e.id : `esc-${idx + 1}`,
+    nombre: typeof e.nombre === 'string' && e.nombre.trim() ? e.nombre.trim() : `Escalera ${idx + 1}`,
+    forma,
+    giro,
+    modoSentido,
+    orientacionGrados,
+    invertirSentido: Boolean(e.invertirSentido),
+    xCm: asNum(e.xCm, 0),
+    yCm: asNum(e.yCm, 0),
+    anchoCm: Math.max(40, asNum(e.anchoCm, 180)),
+    largoCm: Math.max(40, asNum(e.largoCm, 260)),
+    anchoTramoCm: Math.max(35, asNum(e.anchoTramoCm, 90)),
+    numPeldanos: Math.max(3, Math.min(40, Math.round(asNum(e.numPeldanos, 16)))),
+    barandilla,
+    colorPeldanosHex: normalizarHexColor(
+      typeof e.colorPeldanosHex === 'string' ? e.colorPeldanosHex : undefined,
+      '#C8A98A',
+    ),
+    colorBarandillaHex: normalizarHexColor(
+      typeof e.colorBarandillaHex === 'string' ? e.colorBarandillaHex : undefined,
+      '#334155',
+    ),
+  };
+
+  if (
+    typeof e.alturaDesnivelCm === 'number' &&
+    Number.isFinite(e.alturaDesnivelCm) &&
+    e.alturaDesnivelCm > 0
+  ) {
+    esc.alturaDesnivelCm = Math.max(60, e.alturaDesnivelCm);
+  }
+
+  return esc;
+}
+
 export function normalizarProyectoCasa(raw: unknown): ProyectoCasa {
   if (!raw || typeof raw !== 'object') {
     throw new Error('El archivo JSON no contiene un objeto de proyecto válido.');
@@ -742,6 +844,9 @@ export function normalizarProyectoCasa(raw: unknown): ProyectoCasa {
         muebles: Array.isArray(h.muebles)
           ? h.muebles.map((mRaw, mIdx) => normalizarMueble(mRaw, mIdx))
           : [],
+        ...(Array.isArray(h.escaleras)
+          ? { escaleras: h.escaleras.map((eRaw, eIdx) => normalizarEscalera(eRaw, eIdx)) }
+          : {}),
       };
       if (h.geometriaDibujo && typeof h.geometriaDibujo === 'object') {
         const gd = h.geometriaDibujo as Record<string, unknown>;
